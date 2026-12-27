@@ -1,30 +1,25 @@
-# LeviLamina Mod Template
+# SKS-Ranks
 
-> [!WARNING]
-> Remember to change the [LICENSE](LICENSE) file when you use this template
+> SKS Ranks — Shulker Studio Suite (SKS)
 
-Mod Template for LeviLamina
+Shulker Studio Suite（SKS）权限组与头衔插件：提供权限组、布尔/数值/字符串权限节点、条件赋权与聊天前后缀格式化。
 
-## Usage
+> 当前仓库已完成模板初始化，核心功能待开发。
 
-For detailed instructions, see the [LeviLamina Documentation](https://docs.levimc.org/LeviLamina/developer_guides/tutorials/create_your_first_mod/)
+## 依赖
 
-1. Generate a new repository from this template
-2. Clone the new repository
-3. Change the mod name and the expected LeviLamina version in `xmake.lua`
-4. Update `lip.toml` (the [lip](https://github.com/LiteLDev/lip) package of your mod): set `id` to your repository path, `version` to the version you will release (the release tag without the leading `v`), `[info]`, the LeviLamina version ranges (the client entry depends on the bare LeviLamina id with a range above its last tooth.json release, 26.60.6; see the comment in `lip.toml`), the asset file names (the release workflow uploads `<repository name>-server-windows-x64.zip` and `<repository name>-client-windows-x64.zip`) and the mod directory (the target name in `xmake.lua`)
-5. Add your code.
-6. Run `xmake f -y -p windows -a x64 -m release` in the root of the repository
-7. Run `xmake` to build the mod.
+- 必需：`LeviLamina`、`SKS-Core`
+- 可选：`SKS-Teams`（支持队名变量与队伍条件联动）
 
-After a successful build, you will find mod in `bin/`
+## 构建（Server）
 
-## Contributing
+```bash
+xmake f -y -p windows -a x64 -m release --target_type=server
+xmake
+```
 
-Ask questions by creating an issue.
+构建产物位于 `bin/` 目录。
 
-PRs accepted.
+## 许可证
 
-## License
-
-CC0-1.0 © LeviMC(LiteLDev)
+本项目采用 [GNU Affero General Public License v3.0](LICENSE) 开源协议。

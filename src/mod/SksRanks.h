@@ -2,14 +2,14 @@
 
 #include "ll/api/mod/NativeMod.h"
 
-namespace my_mod {
+namespace sks::ranks {
 
-class MyMod {
+class SksRanks {
 
 public:
-    static MyMod& getInstance();
+    static SksRanks& getInstance();
 
-    MyMod() : mSelf(*ll::mod::NativeMod::current()) {}
+    SksRanks() : mSelf(*ll::mod::NativeMod::current()) {}
 
     [[nodiscard]] ll::mod::NativeMod& getSelf() const { return mSelf; }
 
@@ -30,4 +30,4 @@ private:
     ll::mod::NativeMod& mSelf;
 };
 
-} // namespace my_mod
+} // namespace sks::ranks
