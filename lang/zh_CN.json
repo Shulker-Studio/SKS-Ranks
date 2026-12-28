@@ -1,0 +1,5 @@
+{
+    "ranks.hub.entry": "权限组管理",
+    "ranks.reload.success": "§a已重新加载 SKS-Ranks 配置与权限组。",
+    "ranks.reload.failed": "§c重新加载 SKS-Ranks 配置或权限组失败，已保留当前内存态。"
+}

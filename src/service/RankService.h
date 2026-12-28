@@ -1,0 +1,125 @@
+#pragma once
+
+#include "model/RankModels.h"
+#include "sks/ranks/IRankService.h"
+#include "storage/RankRepository.h"
+
+#include "ll/api/Expected.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <optional>
+#include <shared_mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace sks::ranks {
+
+class RankService final : public IRankService {
+public:
+    using TeamContextProvider = std::function<std::pair<bool, EvalTeamType>(std::string_view xuid)>;
+
+    explicit RankService(std::filesystem::path ranksPath);
+    ~RankService() override = default;
+
+    RankService(RankService const&)            = delete;
+    RankService(RankService&&)                 = delete;
+    RankService& operator=(RankService const&) = delete;
+    RankService& operator=(RankService&&)      = delete;
+
+    ll::Expected<> initialize();
+    void           shutdown();
+
+    void setTeamContextProvider(TeamContextProvider provider);
+
+    // IRankService implementation (exception-safe DLL boundaries).
+    [[nodiscard]] std::optional<bool>        getBool(std::string_view xuid, std::string_view node) const override;
+    [[nodiscard]] std::optional<int32_t>     getInt(std::string_view xuid, std::string_view node) const override;
+    [[nodiscard]] std::optional<std::string> getString(std::string_view xuid, std::string_view node) const override;
+    [[nodiscard]] bool                       hasRank(std::string_view xuid, std::string_view rankId) const override;
+    [[nodiscard]] std::string                getPrimaryRank(std::string_view xuid) const override;
+    void                                     registerKnownNode(
+        std::string_view node,
+        NodeType         type,
+        std::string_view defaultValue,
+        std::string_view ownerMod
+    ) override;
+
+    // Lifecycle & event hooks.
+    void onPlayerJoin(std::string_view xuid);
+    void onPlayerDisconnect(std::string_view xuid);
+    void onPlayerPermChanged(std::string_view xuid);
+    void invalidatePlayer(std::string_view xuid);
+    void invalidateAll();
+    void flushOnlinePlaytime(bool synchronous);
+
+    // Rank management helpers (reused by commands & UI in 3.2).
+    ll::Expected<> reloadRanks();
+    ll::Expected<> assignRank(std::string_view xuid, std::string_view rankId, std::string_view assignedBy);
+    ll::Expected<> revokeRank(std::string_view xuid, std::string_view rankId);
+    ll::Expected<> deleteRank(std::string_view rankId);
+
+    [[nodiscard]] std::vector<KnownNodeEntry> getKnownNodes() const;
+    [[nodiscard]] std::vector<std::string>    getActiveRankIds(std::string_view xuid) const;
+    [[nodiscard]] int64_t                     getPlaytimeSeconds(std::string_view xuid) const;
+
+private:
+    struct CachedPlayerRanks {
+        uint64_t                 epoch          = 0;
+        bool                     isOnline       = false;
+        bool                     isOp           = false;
+        std::optional<int32_t>   dimId;
+        bool                     inPartyTeam    = false;
+        EvalTeamType             activeTeamType = EvalTeamType::None;
+        size_t                   thresholdCount = 0;
+        std::vector<std::string> activeRankIds;
+    };
+
+    struct PendingEvent {
+        std::string      xuid;
+        RankChangeAction action = RankChangeAction::Reloaded;
+    };
+
+    [[nodiscard]] EvalContext buildEvalContext(std::string_view xuid) const;
+    [[nodiscard]] std::vector<RankDef const*> getActiveRanksSnapshot(
+        std::string_view     xuid,
+        EvalContext const&   ctx,
+        std::vector<RankDef>& outCopies
+    ) const;
+    [[nodiscard]] size_t countSatisfiedThresholdsLocked(int64_t playtimeSeconds) const noexcept;
+    void                 rebuildPlaytimeThresholdsLocked();
+    void                 seedBuiltinKnownNodesLocked();
+    void                 logTypeMismatch(
+        std::string_view rankId,
+        std::string_view matchedKey,
+        std::string_view requestedNode,
+        NodeType         expectedType,
+        NodeType         actualType
+    ) const;
+
+    static void publishEvents(std::vector<PendingEvent> const& events);
+    static int64_t nowEpochSeconds() noexcept;
+
+    std::filesystem::path mRanksPath;
+    RankRepository        mRepo;
+
+    mutable std::shared_mutex                                          mMutex;
+    uint64_t                                                           mCacheEpoch = 1;
+    TeamContextProvider                                                mTeamContextProvider;
+    std::unordered_map<std::string, RankDef>                           mRanks;
+    std::vector<int64_t>                                               mPlaytimeThresholds;
+    std::unordered_map<std::string, std::unordered_set<std::string>>   mAssignmentsByXuid;
+    std::unordered_map<std::string, int64_t>                           mPlaytimeSecondsByXuid;
+    std::unordered_map<std::string, int64_t>                           mOnlineLastFlushedAt;
+    mutable std::unordered_map<std::string, CachedPlayerRanks>         mActiveCache;
+    mutable std::unordered_set<std::string>                            mLoggedTypeMismatches;
+    std::map<std::string, KnownNodeEntry>                              mKnownNodes;
+};
+
+} // namespace sks::ranks

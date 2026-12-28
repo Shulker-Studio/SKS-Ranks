@@ -8,10 +8,25 @@ option("target_type")
     set_values("server", "client")
 option_end()
 
--- add_requires("levilamina x.x.x") for a specific version
--- add_requires("levilamina develop") to use develop version
--- please note that you should add bdslibrary yourself if using dev version
-add_requires("levilamina", {configs = {target_type = get_config("target_type")}})
+option("sks_core_dir")
+    set_default("../SKS-Core")
+    set_showmenu(true)
+    set_description("Local SKS-Core directory")
+option_end()
+
+option("sks_teams_dir")
+    set_default("../SKS-Teams")
+    set_showmenu(true)
+    set_description("Optional local SKS-Teams directory for header-only ITeamService")
+option_end()
+
+option("sks_essentials_dir")
+    set_default("../SKS-Essentials")
+    set_showmenu(true)
+    set_description("Optional local SKS-Essentials directory for header-only IEssentialsService")
+option_end()
+
+add_requires("levilamina 26.60.*", {configs = {target_type = get_config("target_type")}})
 
 add_requires("levibuildscript")
 
@@ -25,7 +40,7 @@ target("SKS-Ranks")
     if is_plat("windows") then
         add_defines("NOMINMAX", "UNICODE", "_HAS_CXX23=1")
         set_exceptions("none") -- To avoid conflicts with /EHa.
-        add_cxflags( "/EHa", "/utf-8", "/W4", "/w44265", "/w44289", "/w44296", "/w45263", "/w44738", "/w45204")
+        add_cxflags("/EHa", "/utf-8", "/W4", "/w44265", "/w44289", "/w44296", "/w45263", "/w44738", "/w45204")
         add_cxflags(
             "/EHs",
             "-Wno-microsoft-cast",
@@ -45,9 +60,46 @@ target("SKS-Ranks")
     set_kind("shared")
     set_languages("c++20")
     set_symbols("debug")
-    add_headerfiles("src/**.h")
+    add_headerfiles("include/(sks/ranks/**.h)")
     add_files("src/**.cpp")
-    add_includedirs("src")
+    add_includedirs("src", "include")
+    on_load(function(target)
+        local core_dir = get_config("sks_core_dir") or "../SKS-Core"
+        if not path.is_absolute(core_dir) then
+            core_dir = path.join(os.projectdir(), core_dir)
+        end
+        assert(os.isdir(core_dir), "SKS-Core directory not found: " .. core_dir)
+        target:add("includedirs", path.join(core_dir, "include"))
+        target:add("linkdirs", path.join(core_dir, "build", "windows", "x64", "release"))
+        target:add("linkdirs", path.join(core_dir, "bin", "SKS-Core"))
+        target:add("links", "SKS-Core")
+
+        local teams_dir = get_config("sks_teams_dir") or "../SKS-Teams"
+        if not path.is_absolute(teams_dir) then
+            teams_dir = path.join(os.projectdir(), teams_dir)
+        end
+        local teams_inc = path.join(teams_dir, "include")
+        if os.isfile(path.join(teams_inc, "sks", "teams", "ITeamService.h")) then
+            target:add("includedirs", teams_inc)
+        end
+
+        local ess_dir = get_config("sks_essentials_dir") or "../SKS-Essentials"
+        if not path.is_absolute(ess_dir) then
+            ess_dir = path.join(os.projectdir(), ess_dir)
+        end
+        local ess_inc = path.join(ess_dir, "include")
+        if os.isfile(path.join(ess_inc, "sks", "essentials", "IEssentialsService.h")) then
+            target:add("includedirs", ess_inc)
+        end
+    end)
+    after_build(function(target)
+        local langdir = path.join(os.projectdir(), "lang")
+        if os.isdir(langdir) then
+            local outputdir = path.join(os.projectdir(), "bin", target:name(), "lang")
+            os.mkdir(outputdir)
+            os.cp(path.join(langdir, "*"), outputdir)
+        end
+    end)
     if is_config("target_type", "server") then
     --  add_includedirs("src-server")
     --  add_files("src-server/**.cpp")

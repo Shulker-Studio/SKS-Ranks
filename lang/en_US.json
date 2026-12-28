@@ -1,0 +1,5 @@
+{
+    "ranks.hub.entry": "Ranks Management",
+    "ranks.reload.success": "§aReloaded SKS-Ranks configuration and ranks.",
+    "ranks.reload.failed": "§cFailed to reload SKS-Ranks configuration or ranks; keeping current in-memory state."
+}

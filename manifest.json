@@ -1,17 +1,20 @@
 {
-    "name":  "${modName}",
-    "entry":  "${modFile}",
-    "version":  "${modVersion}",
-    "type":  "native",
-    "platform":  "${modPlatform}",
-    "dependencies":  [
-                         {
-                             "name":  "SKS-Core"
-                         }
-                     ],
-    "optionalDependencies":  [
-                                 {
-                                     "name":  "SKS-Teams"
-                                 }
-                             ]
+    "name": "${modName}",
+    "entry": "${modFile}",
+    "version": "${modVersion}",
+    "type": "native",
+    "platform": "${modPlatform}",
+    "dependencies": [
+        {
+            "name": "SKS-Core"
+        }
+    ],
+    "optionalDependencies": [
+        {
+            "name": "SKS-Teams"
+        },
+        {
+            "name": "SKS-Essentials"
+        }
+    ]
 }
