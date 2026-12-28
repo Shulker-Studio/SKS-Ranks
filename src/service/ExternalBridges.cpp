@@ -15,8 +15,6 @@
 #include "sks/essentials/IEssentialsService.h"
 #endif
 
-#include <type_traits>
-
 namespace sks::ranks {
 
 void ExternalBridges::subscribe(std::weak_ptr<RankService> rankService) {
@@ -219,19 +217,10 @@ std::optional<std::string> ExternalBridges::getPlayerNick(std::string_view xuid)
         return std::nullopt;
     }
     try {
-        auto nick = svc->getPlayerNick(xuid);
-        using Ret = std::decay_t<decltype(nick)>;
-        if constexpr (std::is_same_v<Ret, std::optional<std::string>>) {
-            if (nick.has_value() && !nick->empty()) {
-                return nick;
-            }
-            return std::nullopt;
-        } else {
-            if (!nick.empty()) {
-                return nick;
-            }
-            return std::nullopt;
+        if (auto nick = svc->getPlayerNick(xuid); nick.has_value() && !nick->empty()) {
+            return nick;
         }
+        return std::nullopt;
     } catch (...) {
         return std::nullopt;
     }
