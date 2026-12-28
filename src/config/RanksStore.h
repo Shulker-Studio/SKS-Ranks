@@ -19,6 +19,23 @@ struct RanksParseResult {
 
 [[nodiscard]] RanksParseResult parseRanksJson(std::string_view jsonText);
 
+[[nodiscard]] bool parseSingleConditionJson(
+    std::string_view jsonText,
+    ConditionNode&   outNode,
+    std::string&     outError
+);
+
+[[nodiscard]] bool parseConditionExpression(
+    std::string_view expr,
+    ConditionNode&   outNode,
+    std::string&     outError
+);
+
+[[nodiscard]] std::string serializeConditionJson(ConditionNode const& node);
+
+[[nodiscard]] NodeValue   parseNodeValueAuto(std::string_view raw);
+[[nodiscard]] std::string formatNodeValue(NodeValue const& value);
+
 [[nodiscard]] std::string serializeRanksJson(std::unordered_map<std::string, RankDef> const& ranks);
 
 [[nodiscard]] bool saveRanksFileAtomic(

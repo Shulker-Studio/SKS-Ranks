@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <exception>
 #include <fstream>
@@ -82,6 +83,16 @@ std::string toLowerAscii(std::string_view input) {
         out.push_back(static_cast<char>(std::tolower(ch)));
     }
     return out;
+}
+
+std::string_view trimAscii(std::string_view input) noexcept {
+    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.front())) != 0) {
+        input.remove_prefix(1);
+    }
+    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())) != 0) {
+        input.remove_suffix(1);
+    }
+    return input;
 }
 
 bool tryParseInt32(Json const& value, int32_t& out) {
@@ -452,6 +463,182 @@ RanksParseResult parseRanksJson(std::string_view jsonText) {
         result.error = "unknown error while parsing ranks.json";
         return result;
     }
+}
+
+bool parseSingleConditionJson(std::string_view jsonText, ConditionNode& outNode, std::string& outError) {
+    auto const trimmed = trimAscii(jsonText);
+    if (trimmed.empty()) {
+        outError = "condition JSON is empty";
+        return false;
+    }
+
+    try {
+        DepthGuardSax guard{kMaxJsonNestingDepth};
+        if (!Json::sax_parse(trimmed.begin(), trimmed.end(), &guard, nlohmann::detail::input_format_t::json, false)) {
+            outError = guard.errorMessage().empty() ? "invalid condition JSON syntax" : guard.errorMessage();
+            return false;
+        }
+
+        Json root = Json::parse(trimmed, nullptr, true, false);
+        return parseCondition(root, 1, outNode, outError, "condition");
+    } catch (std::exception const& e) {
+        outError = e.what();
+        return false;
+    } catch (...) {
+        outError = "unknown error while parsing condition JSON";
+        return false;
+    }
+}
+
+bool parseConditionExpression(std::string_view expr, ConditionNode& outNode, std::string& outError) {
+    auto const trimmed = trimAscii(expr);
+    if (trimmed.empty()) {
+        outError = "condition expression must not be empty";
+        return false;
+    }
+
+    if (trimmed.front() == '{') {
+        return parseSingleConditionJson(trimmed, outNode, outError);
+    }
+
+    std::string const lowered = toLowerAscii(trimmed);
+    if (lowered == "none") {
+        outNode      = ConditionNode{};
+        outNode.type = ConditionType::None;
+        return true;
+    }
+    if (lowered == "always_active") {
+        outNode      = ConditionNode{};
+        outNode.type = ConditionType::AlwaysActive;
+        return true;
+    }
+    if (lowered == "op") {
+        outNode      = ConditionNode{};
+        outNode.type = ConditionType::Op;
+        return true;
+    }
+    if (lowered == "in_team") {
+        outNode      = ConditionNode{};
+        outNode.type = ConditionType::InTeam;
+        return true;
+    }
+
+    size_t const sepPos = trimmed.find_first_of(": \t");
+    if (sepPos == std::string_view::npos) {
+        outError = "unknown condition expression '" + std::string{trimmed} + "'";
+        return false;
+    }
+
+    std::string const key = toLowerAscii(trimmed.substr(0, sepPos));
+    auto const        arg = trimAscii(trimmed.substr(sepPos + 1));
+    if (arg.empty()) {
+        outError = "condition '" + key + "' requires a value";
+        return false;
+    }
+
+    if (key == "playtime") {
+        int64_t     seconds = 0;
+        auto const* begin   = arg.data();
+        auto const* end     = arg.data() + arg.size();
+        auto const  res     = std::from_chars(begin, end, seconds, 10);
+        if (res.ec != std::errc{} || res.ptr != end || seconds < 0) {
+            outError = "'playtime' requires a non-negative integer number of seconds";
+            return false;
+        }
+        outNode            = ConditionNode{};
+        outNode.type       = ConditionType::Playtime;
+        outNode.minSeconds = seconds;
+        return true;
+    }
+
+    if (key == "dimension") {
+        int32_t           dimId    = 0;
+        std::string const argLower = toLowerAscii(arg);
+        if (argLower == "overworld" || argLower == "minecraft:overworld") {
+            dimId = 0;
+        } else if (argLower == "nether" || argLower == "the_nether" || argLower == "minecraft:nether") {
+            dimId = 1;
+        } else if (argLower == "end" || argLower == "the_end" || argLower == "minecraft:the_end") {
+            dimId = 2;
+        } else {
+            auto const* begin = arg.data();
+            auto const* end   = arg.data() + arg.size();
+            auto const  res   = std::from_chars(begin, end, dimId, 10);
+            if (res.ec != std::errc{} || res.ptr != end) {
+                outError = "invalid dimension '" + std::string{arg} + "' (use 0/1/2 or overworld/nether/end)";
+                return false;
+            }
+        }
+        outNode       = ConditionNode{};
+        outNode.type  = ConditionType::Dimension;
+        outNode.dimId = dimId;
+        return true;
+    }
+
+    if (key == "team_type") {
+        std::string const argLower = toLowerAscii(arg);
+        if (argLower == "player") {
+            outNode          = ConditionNode{};
+            outNode.type     = ConditionType::TeamType;
+            outNode.teamType = EvalTeamType::Player;
+            return true;
+        }
+        if (argLower == "party") {
+            outNode          = ConditionNode{};
+            outNode.type     = ConditionType::TeamType;
+            outNode.teamType = EvalTeamType::Party;
+            return true;
+        }
+        outError = "invalid team_type '" + std::string{arg} + "' (only 'player' or 'party' allowed)";
+        return false;
+    }
+
+    outError = "unknown condition key '" + key + "'";
+    return false;
+}
+
+std::string serializeConditionJson(ConditionNode const& node) {
+    return serializeCondition(node).dump();
+}
+
+NodeValue parseNodeValueAuto(std::string_view raw) {
+    auto const trimmed = trimAscii(raw);
+    if (trimmed.size() >= 2 && trimmed.front() == '"' && trimmed.back() == '"') {
+        return std::string{trimmed.substr(1, trimmed.size() - 2)};
+    }
+
+    std::string const lowered = toLowerAscii(trimmed);
+    if (lowered == "true") {
+        return true;
+    }
+    if (lowered == "false") {
+        return false;
+    }
+
+    if (!trimmed.empty()) {
+        int32_t     intVal = 0;
+        auto const* begin  = trimmed.data();
+        auto const* end    = trimmed.data() + trimmed.size();
+        auto const  res    = std::from_chars(begin, end, intVal, 10);
+        if (res.ec == std::errc{} && res.ptr == end) {
+            return intVal;
+        }
+    }
+
+    return std::string{raw};
+}
+
+std::string formatNodeValue(NodeValue const& value) {
+    if (auto const* b = std::get_if<bool>(&value)) {
+        return *b ? "true" : "false";
+    }
+    if (auto const* i = std::get_if<int32_t>(&value)) {
+        return std::to_string(*i);
+    }
+    if (auto const* s = std::get_if<std::string>(&value)) {
+        return *s;
+    }
+    return {};
 }
 
 std::string serializeRanksJson(std::unordered_map<std::string, RankDef> const& ranks) {

@@ -59,13 +59,22 @@ public:
     void invalidateAll();
     void flushOnlinePlaytime(bool synchronous);
 
-    // Rank management helpers (reused by commands & UI in 3.2).
+    // Rank management helpers (reused by commands & UI).
     ll::Expected<> reloadRanks();
+    ll::Expected<> createRank(std::string_view rankId, int32_t power, std::string_view displayName = {});
+    ll::Expected<> setRankPower(std::string_view rankId, int32_t power);
+    ll::Expected<> setRankNode(std::string_view rankId, std::string_view nodeKey, NodeValue value);
+    ll::Expected<> removeRankNode(std::string_view rankId, std::string_view nodeKey);
+    ll::Expected<> setRankCondition(std::string_view rankId, ConditionNode condition);
     ll::Expected<> assignRank(std::string_view xuid, std::string_view rankId, std::string_view assignedBy);
     ll::Expected<> revokeRank(std::string_view xuid, std::string_view rankId);
     ll::Expected<> deleteRank(std::string_view rankId);
 
+    [[nodiscard]] std::optional<RankDef>      getRankSnapshot(std::string_view rankId) const;
+    [[nodiscard]] std::vector<RankDef>        listRanks() const;
+    [[nodiscard]] std::vector<std::string>    getAssignedRankIds(std::string_view xuid) const;
     [[nodiscard]] std::vector<KnownNodeEntry> getKnownNodes() const;
+    [[nodiscard]] ll::Expected<size_t>        exportKnownNodes(std::filesystem::path const& outPath) const;
     [[nodiscard]] std::vector<std::string>    getActiveRankIds(std::string_view xuid) const;
     [[nodiscard]] int64_t                     getPlaytimeSeconds(std::string_view xuid) const;
 

@@ -1,10 +1,17 @@
 #include "mod/SksRanks.h"
 
+#include "chat/ChatFormatter.h"
+#include "command/RankCommand.h"
 #include "event/RankChangedEventEmitter.h"
+#include "permission/CommandPermAdapter.h"
+#include "service/ExternalBridges.h"
 #include "service/RankService.h"
 #include "sks/core/Core.h"
 #include "sks/core/CoreReloadEvent.h"
 #include "sks/core/DbService.h"
+#include "sks/core/Types.h"
+#include "sks/core/UiHubService.h"
+#include "ui/RankForms.h"
 
 #include "ll/api/coro/CoroTask.h"
 #include "ll/api/event/EventBus.h"
@@ -12,17 +19,24 @@
 #include "ll/api/event/player/PlayerDisconnectEvent.h"
 #include "ll/api/event/player/PlayerJoinEvent.h"
 #include "ll/api/mod/RegisterHelper.h"
+#include "ll/api/service/Bedrock.h"
+#include "ll/api/service/ServiceManager.h"
 #include "ll/api/thread/ServerThreadExecutor.h"
 
 #include "mc/world/actor/player/Player.h"
+#include "mc/world/level/Level.h"
 
+#include <algorithm>
 #include <chrono>
+#include <string>
+#include <string_view>
 
 namespace sks::ranks {
 
 namespace {
 
-constexpr std::string_view kModName = "SKS-Ranks";
+constexpr std::string_view kModName   = "SKS-Ranks";
+constexpr std::string_view kHubItemId = "ranks.main";
 
 } // namespace
 
@@ -34,6 +48,27 @@ SksRanks& SksRanks::getInstance() {
 SksRanks::SksRanks() : mSelf(*ll::mod::NativeMod::current()) {}
 
 SksRanks::~SksRanks() = default;
+
+void SksRanks::registerHubEntry() {
+    sks::core::HubEntry entry{};
+    entry.ownerMod = std::string{kModName};
+    entry.id       = std::string{kHubItemId};
+    entry.labelKey = mConfig.translate("ranks.hub.entry");
+    entry.order    = 20;
+    entry.onClick  = [](std::string_view playerXuid) {
+        auto level = ll::service::getLevel();
+        if (!level) {
+            return;
+        }
+        auto* player = level->findPlayer([playerXuid](Player const& candidate) {
+            return !candidate.isSimulated() && candidate.getXuid() == playerXuid;
+        });
+        if (player != nullptr) {
+            openRankMainMenu(*player);
+        }
+    };
+    static_cast<void>(sks::core::uiHub().registerEntry(std::move(entry)));
+}
 
 void SksRanks::startPlaytimeFlushCoro() {
     stopPlaytimeFlushCoro();
@@ -80,6 +115,31 @@ void SksRanks::stopPlaytimeFlushCoro() {
     mStopPlaytime.reset();
 }
 
+bool SksRanks::reloadAll() {
+    auto&      logger     = getSelf().getLogger();
+    auto const configPath = getSelf().getConfigDir() / "config.json";
+    bool const cfgOk      = mConfig.reload(configPath, logger);
+    static_cast<void>(mConfig.loadLang(getSelf().getLangDir(), logger));
+
+    bool ranksOk = true;
+    if (mRankService) {
+        if (auto res = mRankService->reloadRanks(); !res) {
+            ranksOk = false;
+        }
+    }
+    if (mCommandPermAdapter) {
+        mCommandPermAdapter->syncWithConfig();
+    }
+    registerHubEntry();
+    startPlaytimeFlushCoro();
+
+    if (cfgOk && ranksOk) {
+        logger.info("Reloaded SKS-Ranks configuration, language files, and ranks.");
+        return true;
+    }
+    return false;
+}
+
 bool SksRanks::load() {
     auto& logger = getSelf().getLogger();
     logger.debug("Loading...");
@@ -107,19 +167,39 @@ bool SksRanks::enable() {
         return false;
     }
 
+    mExternalBridges = std::make_shared<ExternalBridges>();
+    mExternalBridges->subscribe(mRankService);
+    if (!ExternalBridges::isTeamsApiAvailable()) {
+        logger.info("sks-teams-api header not present; team conditions and {team} tag disabled.");
+    }
+    if (!ExternalBridges::isEssentialsApiAvailable()) {
+        logger.info("sks-essentials-api header not present; {nick} falls back to player real name.");
+    }
+
+    std::weak_ptr<ExternalBridges> weakBridges = mExternalBridges;
+    mRankService->setTeamContextProvider([weakBridges](std::string_view xuid) -> std::pair<bool, EvalTeamType> {
+        if (auto bridges = weakBridges.lock()) {
+            return bridges->getTeamEvalContext(xuid);
+        }
+        return {false, EvalTeamType::None};
+    });
+
+    mChatFormatter = std::make_shared<ChatFormatter>(mConfig, *mRankService, *mExternalBridges);
+    mChatFormatter->enable();
+
+    mCommandPermAdapter = std::make_shared<CommandPermAdapter>(mConfig, *mRankService);
+    mCommandPermAdapter->syncWithConfig();
+
+    if (!ll::service::ServiceManager::getInstance().registerService(mRankService)) {
+        logger.warn("Failed to register IRankService with ServiceManager.");
+    }
+
+    registerHubEntry();
+
     auto& bus = ll::event::EventBus::getInstance();
 
     mCoreReloadListener = bus.emplaceListener<sks::core::CoreReloadEvent>(
-        [this, &logger](sks::core::CoreReloadEvent&) {
-            auto const configPath = getSelf().getConfigDir() / "config.json";
-            static_cast<void>(mConfig.reload(configPath, logger));
-            static_cast<void>(mConfig.loadLang(getSelf().getLangDir(), logger));
-            if (mRankService) {
-                static_cast<void>(mRankService->reloadRanks());
-            }
-            startPlaytimeFlushCoro();
-            logger.info("Reloaded SKS-Ranks configuration, language files, and ranks.");
-        }
+        [this](sks::core::CoreReloadEvent&) { static_cast<void>(reloadAll()); }
     );
 
     mPlayerJoinListener = bus.emplaceListener<ll::event::PlayerJoinEvent>(
@@ -158,6 +238,7 @@ bool SksRanks::enable() {
         ll::event::EventPriority::Lowest
     );
 
+    registerRankCommands();
     startPlaytimeFlushCoro();
     return true;
 }
@@ -166,6 +247,15 @@ bool SksRanks::disable() {
     getSelf().getLogger().debug("Disabling...");
 
     stopPlaytimeFlushCoro();
+
+    if (mChatFormatter) {
+        mChatFormatter->disable();
+        mChatFormatter.reset();
+    }
+    if (mCommandPermAdapter) {
+        mCommandPermAdapter->disable();
+        mCommandPermAdapter.reset();
+    }
 
     auto& bus = ll::event::EventBus::getInstance();
     if (mPlayerPermListener) {
@@ -184,6 +274,14 @@ bool SksRanks::disable() {
         bus.removeListener(mCoreReloadListener);
         mCoreReloadListener.reset();
     }
+
+    if (mExternalBridges) {
+        mExternalBridges->unsubscribe();
+        mExternalBridges.reset();
+    }
+
+    ll::service::ServiceManager::getInstance().unregisterService(getSelf());
+    sks::core::uiHub().unregisterByOwner(kModName);
 
     if (mRankService) {
         mRankService->shutdown();

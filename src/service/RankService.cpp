@@ -12,10 +12,14 @@
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/level/Level.h"
 
+#include <Windows.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <exception>
+#include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -24,6 +28,8 @@ namespace sks::ranks {
 namespace {
 
 constexpr std::string_view kModName = "SKS-Ranks";
+
+std::atomic<uint64_t> gNodesExportTempCounter{0};
 
 } // namespace
 
@@ -616,6 +622,184 @@ ll::Expected<> RankService::reloadRanks() {
     return {};
 }
 
+ll::Expected<> RankService::createRank(std::string_view rankId, int32_t power, std::string_view displayName) {
+    if (rankId.empty()) {
+        return ll::makeStringError("rankId must not be empty");
+    }
+
+    std::string const                        rankStr{rankId};
+    std::unordered_map<std::string, RankDef> nextRanks;
+    {
+        std::shared_lock lock{mMutex};
+        if (mRanks.contains(rankStr)) {
+            return ll::makeStringError("rank '" + rankStr + "' already exists");
+        }
+        nextRanks = mRanks;
+    }
+
+    RankDef def{};
+    def.id             = rankStr;
+    def.name           = displayName.empty() ? rankStr : std::string{displayName};
+    def.power          = power;
+    def.condition.type = ConditionType::None;
+    nextRanks.emplace(rankStr, std::move(def));
+
+    std::string saveErr;
+    if (!saveRanksFileAtomic(mRanksPath, nextRanks, saveErr)) {
+        return ll::makeStringError("failed to save ranks.json: " + saveErr);
+    }
+
+    {
+        std::unique_lock lock{mMutex};
+        mRanks = std::move(nextRanks);
+        rebuildPlaytimeThresholdsLocked();
+        mActiveCache.clear();
+        mLoggedTypeMismatches.clear();
+        ++mCacheEpoch;
+    }
+
+    publishEvents({PendingEvent{"", RankChangeAction::Reloaded}});
+    return {};
+}
+
+ll::Expected<> RankService::setRankPower(std::string_view rankId, int32_t power) {
+    if (rankId.empty()) {
+        return ll::makeStringError("rankId must not be empty");
+    }
+
+    std::string const                        rankStr{rankId};
+    std::unordered_map<std::string, RankDef> nextRanks;
+    {
+        std::shared_lock lock{mMutex};
+        if (!mRanks.contains(rankStr)) {
+            return ll::makeStringError("rank '" + rankStr + "' does not exist");
+        }
+        nextRanks                 = mRanks;
+        nextRanks.at(rankStr).power = power;
+    }
+
+    std::string saveErr;
+    if (!saveRanksFileAtomic(mRanksPath, nextRanks, saveErr)) {
+        return ll::makeStringError("failed to save ranks.json: " + saveErr);
+    }
+
+    {
+        std::unique_lock lock{mMutex};
+        mRanks = std::move(nextRanks);
+        mActiveCache.clear();
+        mLoggedTypeMismatches.clear();
+        ++mCacheEpoch;
+    }
+
+    publishEvents({PendingEvent{"", RankChangeAction::Reloaded}});
+    return {};
+}
+
+ll::Expected<> RankService::setRankNode(std::string_view rankId, std::string_view nodeKey, NodeValue value) {
+    if (rankId.empty() || nodeKey.empty()) {
+        return ll::makeStringError("rankId and nodeKey must not be empty");
+    }
+
+    std::string const                        rankStr{rankId};
+    std::unordered_map<std::string, RankDef> nextRanks;
+    {
+        std::shared_lock lock{mMutex};
+        if (!mRanks.contains(rankStr)) {
+            return ll::makeStringError("rank '" + rankStr + "' does not exist");
+        }
+        nextRanks = mRanks;
+        nextRanks.at(rankStr).nodes.insert_or_assign(std::string{nodeKey}, std::move(value));
+    }
+
+    std::string saveErr;
+    if (!saveRanksFileAtomic(mRanksPath, nextRanks, saveErr)) {
+        return ll::makeStringError("failed to save ranks.json: " + saveErr);
+    }
+
+    {
+        std::unique_lock lock{mMutex};
+        mRanks = std::move(nextRanks);
+        mActiveCache.clear();
+        mLoggedTypeMismatches.clear();
+        ++mCacheEpoch;
+    }
+
+    publishEvents({PendingEvent{"", RankChangeAction::Reloaded}});
+    return {};
+}
+
+ll::Expected<> RankService::removeRankNode(std::string_view rankId, std::string_view nodeKey) {
+    if (rankId.empty() || nodeKey.empty()) {
+        return ll::makeStringError("rankId and nodeKey must not be empty");
+    }
+
+    std::string const                        rankStr{rankId};
+    std::string const                        keyStr{nodeKey};
+    std::unordered_map<std::string, RankDef> nextRanks;
+    {
+        std::shared_lock lock{mMutex};
+        auto const       it = mRanks.find(rankStr);
+        if (it == mRanks.end()) {
+            return ll::makeStringError("rank '" + rankStr + "' does not exist");
+        }
+        if (!it->second.nodes.contains(keyStr)) {
+            return ll::makeStringError("node '" + keyStr + "' not found in rank '" + rankStr + "'");
+        }
+        nextRanks = mRanks;
+        nextRanks.at(rankStr).nodes.erase(keyStr);
+    }
+
+    std::string saveErr;
+    if (!saveRanksFileAtomic(mRanksPath, nextRanks, saveErr)) {
+        return ll::makeStringError("failed to save ranks.json: " + saveErr);
+    }
+
+    {
+        std::unique_lock lock{mMutex};
+        mRanks = std::move(nextRanks);
+        mActiveCache.clear();
+        mLoggedTypeMismatches.clear();
+        ++mCacheEpoch;
+    }
+
+    publishEvents({PendingEvent{"", RankChangeAction::Reloaded}});
+    return {};
+}
+
+ll::Expected<> RankService::setRankCondition(std::string_view rankId, ConditionNode condition) {
+    if (rankId.empty()) {
+        return ll::makeStringError("rankId must not be empty");
+    }
+
+    std::string const                        rankStr{rankId};
+    std::unordered_map<std::string, RankDef> nextRanks;
+    {
+        std::shared_lock lock{mMutex};
+        if (!mRanks.contains(rankStr)) {
+            return ll::makeStringError("rank '" + rankStr + "' does not exist");
+        }
+        nextRanks                         = mRanks;
+        nextRanks.at(rankStr).condition   = std::move(condition);
+    }
+
+    std::string saveErr;
+    if (!saveRanksFileAtomic(mRanksPath, nextRanks, saveErr)) {
+        return ll::makeStringError("failed to save ranks.json: " + saveErr);
+    }
+
+    {
+        std::unique_lock lock{mMutex};
+        mRanks = std::move(nextRanks);
+        rebuildPlaytimeThresholdsLocked();
+        mActiveCache.clear();
+        mLoggedTypeMismatches.clear();
+        ++mCacheEpoch;
+    }
+
+    publishEvents({PendingEvent{"", RankChangeAction::Reloaded}});
+    return {};
+}
+
 ll::Expected<> RankService::assignRank(std::string_view xuid, std::string_view rankId, std::string_view assignedBy) {
     if (xuid.empty() || rankId.empty()) {
         return ll::makeStringError("xuid and rankId must not be empty");
@@ -716,6 +900,43 @@ ll::Expected<> RankService::deleteRank(std::string_view rankId) {
     return {};
 }
 
+std::optional<RankDef> RankService::getRankSnapshot(std::string_view rankId) const {
+    std::shared_lock lock{mMutex};
+    if (auto it = mRanks.find(std::string{rankId}); it != mRanks.end()) {
+        return it->second;
+    }
+    return std::nullopt;
+}
+
+std::vector<RankDef> RankService::listRanks() const {
+    std::shared_lock     lock{mMutex};
+    std::vector<RankDef> out;
+    out.reserve(mRanks.size());
+    for (auto const& [_, def] : mRanks) {
+        out.push_back(def);
+    }
+    std::sort(out.begin(), out.end(), [](RankDef const& lhs, RankDef const& rhs) {
+        if (lhs.power != rhs.power) {
+            return lhs.power > rhs.power;
+        }
+        return lhs.id < rhs.id;
+    });
+    return out;
+}
+
+std::vector<std::string> RankService::getAssignedRankIds(std::string_view xuid) const {
+    std::shared_lock         lock{mMutex};
+    std::vector<std::string> out;
+    if (auto it = mAssignmentsByXuid.find(std::string{xuid}); it != mAssignmentsByXuid.end()) {
+        out.reserve(it->second.size());
+        for (auto const& rankId : it->second) {
+            out.push_back(rankId);
+        }
+        std::sort(out.begin(), out.end());
+    }
+    return out;
+}
+
 std::vector<KnownNodeEntry> RankService::getKnownNodes() const {
     std::shared_lock            lock{mMutex};
     std::vector<KnownNodeEntry> out;
@@ -724,6 +945,58 @@ std::vector<KnownNodeEntry> RankService::getKnownNodes() const {
         out.push_back(entry);
     }
     return out;
+}
+
+ll::Expected<size_t> RankService::exportKnownNodes(std::filesystem::path const& outPath) const {
+    auto const nodes = getKnownNodes();
+    try {
+        std::error_code ec;
+        if (outPath.has_parent_path()) {
+            std::filesystem::create_directories(outPath.parent_path(), ec);
+            if (ec) {
+                return ll::makeStringError("failed to create directory: " + ec.message());
+            }
+        }
+
+        std::ostringstream oss;
+        oss << "# SKS-Ranks Known Nodes Export\n";
+        oss << "# Format: <node> | <type> | <default> | <owner>\n\n";
+        for (auto const& entry : nodes) {
+            oss << entry.node << " | " << nodeTypeToString(entry.type) << " | " << entry.defaultValue << " | "
+                << entry.ownerMod << "\n";
+        }
+        std::string const content = oss.str();
+
+        auto const tmpSuffix =
+            ".tmp." + std::to_string(gNodesExportTempCounter.fetch_add(1, std::memory_order_relaxed));
+        auto const tmpPath = std::filesystem::path{outPath.native() + std::wstring{tmpSuffix.begin(), tmpSuffix.end()}};
+
+        {
+            std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) {
+                return ll::makeStringError("failed to open temporary file for writing");
+            }
+            ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+            ofs.flush();
+            if (!ofs.good()) {
+                ofs.close();
+                std::filesystem::remove(tmpPath, ec);
+                return ll::makeStringError("failed to write known_nodes.txt");
+            }
+        }
+
+        if (!MoveFileExW(tmpPath.c_str(), outPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DWORD const err = GetLastError();
+            std::filesystem::remove(tmpPath, ec);
+            return ll::makeStringError("failed to replace known_nodes.txt (Win32 error " + std::to_string(err) + ")");
+        }
+
+        return nodes.size();
+    } catch (std::exception const& e) {
+        return ll::makeStringError(e.what());
+    } catch (...) {
+        return ll::makeStringError("unknown error while exporting known_nodes.txt");
+    }
 }
 
 std::vector<std::string> RankService::getActiveRankIds(std::string_view xuid) const {
