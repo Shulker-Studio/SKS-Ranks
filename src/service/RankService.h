@@ -23,8 +23,6 @@ namespace sks::ranks {
 
 class RankService final : public IRankService {
 public:
-    using TeamContextProvider = std::function<std::pair<bool, EvalTeamType>(std::string_view xuid)>;
-
     explicit RankService(std::filesystem::path ranksPath);
     ~RankService() override = default;
 
@@ -35,8 +33,6 @@ public:
 
     ll::Expected<> initialize();
     void           shutdown();
-
-    void setTeamContextProvider(TeamContextProvider provider);
 
     // IRankService implementation (exception-safe DLL boundaries).
     [[nodiscard]] std::optional<bool>        getBool(std::string_view xuid, std::string_view node) const override;
@@ -51,12 +47,19 @@ public:
         std::string_view ownerMod
     ) override;
 
+    bool registerConditionEvaluator(
+        std::string_view ownerMod,
+        std::string_view typeName,
+        ConditionEvalFn  evaluator
+    ) override;
+    void unregisterExtensionsByOwner(std::string_view ownerMod) override;
+    void invalidatePlayer(std::string_view xuid) override;
+    void invalidateAll() override;
+
     // Lifecycle & event hooks.
     void onPlayerJoin(std::string_view xuid);
     void onPlayerDisconnect(std::string_view xuid);
     void onPlayerPermChanged(std::string_view xuid);
-    void invalidatePlayer(std::string_view xuid);
-    void invalidateAll();
     void flushOnlinePlaytime(bool synchronous);
 
     // Rank management helpers (reused by commands & UI).
@@ -77,15 +80,20 @@ public:
     [[nodiscard]] ll::Expected<size_t>        exportKnownNodes(std::filesystem::path const& outPath) const;
     [[nodiscard]] std::vector<std::string>    getActiveRankIds(std::string_view xuid) const;
     [[nodiscard]] int64_t                     getPlaytimeSeconds(std::string_view xuid) const;
+    [[nodiscard]] bool                        hasConditionEvaluator(std::string_view typeName) const;
+    [[nodiscard]] std::optional<std::string>  getNodeFormatted(std::string_view xuid, std::string_view node) const;
 
 private:
+    struct CustomEvaluatorEntry {
+        std::string     ownerMod;
+        ConditionEvalFn evaluator;
+    };
+
     struct CachedPlayerRanks {
         uint64_t                 epoch          = 0;
         bool                     isOnline       = false;
         bool                     isOp           = false;
         std::optional<int32_t>   dimId;
-        bool                     inPartyTeam    = false;
-        EvalTeamType             activeTeamType = EvalTeamType::None;
         size_t                   thresholdCount = 0;
         std::vector<std::string> activeRankIds;
     };
@@ -97,14 +105,15 @@ private:
 
     [[nodiscard]] EvalContext buildEvalContext(std::string_view xuid) const;
     [[nodiscard]] std::vector<RankDef const*> getActiveRanksSnapshot(
-        std::string_view     xuid,
-        EvalContext const&   ctx,
+        std::string_view      xuid,
+        EvalContext const&    ctx,
         std::vector<RankDef>& outCopies
     ) const;
-    [[nodiscard]] size_t countSatisfiedThresholdsLocked(int64_t playtimeSeconds) const noexcept;
-    void                 rebuildPlaytimeThresholdsLocked();
-    void                 seedBuiltinKnownNodesLocked();
-    void                 logTypeMismatch(
+    [[nodiscard]] uint64_t playerEpochLocked(std::string const& xuidStr) const noexcept;
+    [[nodiscard]] size_t   countSatisfiedThresholdsLocked(int64_t playtimeSeconds) const noexcept;
+    void                   rebuildPlaytimeThresholdsLocked();
+    void                   seedBuiltinKnownNodesLocked();
+    void                   logTypeMismatch(
         std::string_view rankId,
         std::string_view matchedKey,
         std::string_view requestedNode,
@@ -112,7 +121,7 @@ private:
         NodeType         actualType
     ) const;
 
-    static void publishEvents(std::vector<PendingEvent> const& events);
+    static void    publishEvents(std::vector<PendingEvent> const& events);
     static int64_t nowEpochSeconds() noexcept;
 
     std::filesystem::path mRanksPath;
@@ -120,7 +129,8 @@ private:
 
     mutable std::shared_mutex                                          mMutex;
     uint64_t                                                           mCacheEpoch = 1;
-    TeamContextProvider                                                mTeamContextProvider;
+    mutable std::unordered_map<std::string, uint64_t>                  mPlayerEpoch;
+    std::unordered_map<std::string, CustomEvaluatorEntry>              mCustomEvaluators;
     std::unordered_map<std::string, RankDef>                           mRanks;
     std::vector<int64_t>                                               mPlaytimeThresholds;
     std::unordered_map<std::string, std::unordered_set<std::string>>   mAssignmentsByXuid;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/ConditionEval.h"
 #include "model/RankModels.h"
 #include "sks/ranks/RankTypes.h"
 
@@ -33,7 +34,8 @@ struct NodeMatch {
 [[nodiscard]] std::vector<RankDef const*> collectActiveRanks(
     std::unordered_map<std::string, RankDef> const& allRanks,
     std::unordered_set<std::string> const&          assignedRankIds,
-    EvalContext const&                              ctx
+    EvalContext const&                              ctx,
+    CustomConditionEvalFn const&                    customEval = {}
 );
 
 [[nodiscard]] std::optional<NodeMatch> matchNodeInRank(RankDef const& rank, std::string_view requestedNode);

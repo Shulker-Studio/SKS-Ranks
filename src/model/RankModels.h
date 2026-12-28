@@ -23,25 +23,18 @@ enum class ConditionType : uint8_t {
     Op,
     Playtime,
     Dimension,
-    InTeam,
-    TeamType,
+    Custom,
     Not,
     And,
     Or,
-};
-
-// ServerTeam cannot be joined by players, so it is intentionally excluded from condition evaluation.
-enum class EvalTeamType : uint8_t {
-    None = 0,
-    Player,
-    Party,
 };
 
 struct ConditionNode {
     ConditionType                  type       = ConditionType::None;
     int64_t                        minSeconds = 0;
     int32_t                        dimId      = 0;
-    EvalTeamType                   teamType   = EvalTeamType::Player;
+    std::string                    customType;
+    std::string                    customParamsJson;
     std::shared_ptr<ConditionNode> child;
     std::vector<ConditionNode>     children;
 };
@@ -59,8 +52,6 @@ struct EvalContext {
     bool                   isOp            = false;
     int64_t                playtimeSeconds = 0;
     std::optional<int32_t> dimId;
-    bool                   inPartyTeam    = false;
-    EvalTeamType           activeTeamType = EvalTeamType::None;
 };
 
 struct RankAssignment {

@@ -1,6 +1,7 @@
 #include "command/RankCommand.h"
 
 #include "config/RanksStore.h"
+#include "engine/ConditionEval.h"
 #include "engine/RankResolver.h"
 #include "mod/SksRanks.h"
 #include "permission/CommandPermAdapter.h"
@@ -352,11 +353,29 @@ void registerRankCommands() {
                 output.error(fmt1(tr("ranks.common.error", locale), err));
                 return;
             }
+            std::vector<std::string> customTypes;
+            collectCustomConditionTypes(cond, customTypes);
+            std::sort(customTypes.begin(), customTypes.end());
+            customTypes.erase(std::unique(customTypes.begin(), customTypes.end()), customTypes.end());
+
+            std::string missingTypes;
+            for (auto const& t : customTypes) {
+                if (!svc->hasConditionEvaluator(t)) {
+                    if (!missingTypes.empty()) {
+                        missingTypes += ", ";
+                    }
+                    missingTypes += t;
+                }
+            }
+
             if (auto res = svc->setRankCondition(params.rank, std::move(cond)); !res) {
                 output.error(fmt1(tr("ranks.common.error", locale), res.error().message()));
                 return;
             }
             output.success(fmt1(tr("ranks.cmd.condition.updated", locale), params.rank));
+            if (!missingTypes.empty()) {
+                output.success(fmt1(tr("ranks.cmd.condition.unregistered_warning", locale), missingTypes));
+            }
         });
 
     // /rank show <rank>

@@ -1,14 +1,15 @@
 #include "mod/SksRanks.h"
 
+#include "chat/ChatFormatUtil.h"
 #include "chat/ChatFormatter.h"
 #include "command/RankCommand.h"
 #include "event/RankChangedEventEmitter.h"
 #include "permission/CommandPermAdapter.h"
-#include "service/ExternalBridges.h"
 #include "service/RankService.h"
 #include "sks/core/Core.h"
 #include "sks/core/CoreReloadEvent.h"
 #include "sks/core/DbService.h"
+#include "sks/core/PlaceholderService.h"
 #include "sks/core/Types.h"
 #include "sks/core/UiHubService.h"
 #include "ui/RankForms.h"
@@ -28,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -68,6 +70,75 @@ void SksRanks::registerHubEntry() {
         }
     };
     static_cast<void>(sks::core::uiHub().registerEntry(std::move(entry)));
+}
+
+void SksRanks::registerPlaceholders() {
+    auto&                      papi    = sks::core::placeholder();
+    std::weak_ptr<RankService> weakSvc = mRankService;
+
+    static_cast<void>(papi.registerPlaceholder(
+        kModName,
+        "sks_rank_primary",
+        [weakSvc](std::string_view playerXuid, std::string_view) -> std::optional<std::string> {
+            if (playerXuid.empty()) {
+                return std::nullopt;
+            }
+            auto svc = weakSvc.lock();
+            if (!svc) {
+                return std::nullopt;
+            }
+            auto primary = svc->getPrimaryRank(playerXuid);
+            if (primary.empty()) {
+                return std::nullopt;
+            }
+            return primary;
+        }
+    ));
+
+    static_cast<void>(papi.registerPlaceholder(
+        kModName,
+        "sks_rank_prefix",
+        [weakSvc](std::string_view playerXuid, std::string_view) -> std::optional<std::string> {
+            if (playerXuid.empty()) {
+                return std::nullopt;
+            }
+            auto svc = weakSvc.lock();
+            if (!svc) {
+                return std::nullopt;
+            }
+            return translateColorCodes(svc->getString(playerXuid, "sks.ranks.chat.prefix").value_or(""));
+        }
+    ));
+
+    static_cast<void>(papi.registerPlaceholder(
+        kModName,
+        "sks_rank_suffix",
+        [weakSvc](std::string_view playerXuid, std::string_view) -> std::optional<std::string> {
+            if (playerXuid.empty()) {
+                return std::nullopt;
+            }
+            auto svc = weakSvc.lock();
+            if (!svc) {
+                return std::nullopt;
+            }
+            return translateColorCodes(svc->getString(playerXuid, "sks.ranks.chat.suffix").value_or(""));
+        }
+    ));
+
+    static_cast<void>(papi.registerPlaceholder(
+        kModName,
+        "sks_rank_node",
+        [weakSvc](std::string_view playerXuid, std::string_view arg) -> std::optional<std::string> {
+            if (playerXuid.empty() || arg.empty()) {
+                return std::nullopt;
+            }
+            auto svc = weakSvc.lock();
+            if (!svc) {
+                return std::nullopt;
+            }
+            return svc->getNodeFormatted(playerXuid, arg);
+        }
+    ));
 }
 
 void SksRanks::startPlaytimeFlushCoro() {
@@ -167,24 +238,7 @@ bool SksRanks::enable() {
         return false;
     }
 
-    mExternalBridges = std::make_shared<ExternalBridges>();
-    mExternalBridges->subscribe(mRankService);
-    if (!ExternalBridges::isTeamsApiAvailable()) {
-        logger.info("sks-teams-api header not present; team conditions and {team} tag disabled.");
-    }
-    if (!ExternalBridges::isEssentialsApiAvailable()) {
-        logger.info("sks-essentials-api header not present; {nick} falls back to player real name.");
-    }
-
-    std::weak_ptr<ExternalBridges> weakBridges = mExternalBridges;
-    mRankService->setTeamContextProvider([weakBridges](std::string_view xuid) -> std::pair<bool, EvalTeamType> {
-        if (auto bridges = weakBridges.lock()) {
-            return bridges->getTeamEvalContext(xuid);
-        }
-        return {false, EvalTeamType::None};
-    });
-
-    mChatFormatter = std::make_shared<ChatFormatter>(mConfig, *mRankService, *mExternalBridges);
+    mChatFormatter = std::make_shared<ChatFormatter>(mConfig, *mRankService);
     mChatFormatter->enable();
 
     mCommandPermAdapter = std::make_shared<CommandPermAdapter>(mConfig, *mRankService);
@@ -194,6 +248,7 @@ bool SksRanks::enable() {
         logger.warn("Failed to register IRankService with ServiceManager.");
     }
 
+    registerPlaceholders();
     registerHubEntry();
 
     auto& bus = ll::event::EventBus::getInstance();
@@ -275,12 +330,8 @@ bool SksRanks::disable() {
         mCoreReloadListener.reset();
     }
 
-    if (mExternalBridges) {
-        mExternalBridges->unsubscribe();
-        mExternalBridges.reset();
-    }
-
     ll::service::ServiceManager::getInstance().unregisterService(getSelf());
+    sks::core::placeholder().unregisterByOwner(kModName);
     sks::core::uiHub().unregisterByOwner(kModName);
 
     if (mRankService) {

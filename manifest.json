@@ -8,13 +8,5 @@
         {
             "name": "SKS-Core"
         }
-    ],
-    "optionalDependencies": [
-        {
-            "name": "SKS-Teams"
-        },
-        {
-            "name": "SKS-Essentials"
-        }
     ]
 }

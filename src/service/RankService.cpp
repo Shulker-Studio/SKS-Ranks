@@ -1,5 +1,6 @@
 #include "service/RankService.h"
 
+#include "chat/ChatFormatUtil.h"
 #include "config/RanksStore.h"
 #include "engine/ConditionEval.h"
 #include "engine/RankResolver.h"
@@ -31,6 +32,29 @@ constexpr std::string_view kModName = "SKS-Ranks";
 
 std::atomic<uint64_t> gNodesExportTempCounter{0};
 
+std::optional<std::string> normalizeCustomConditionType(std::string_view input) {
+    if (input.empty()) {
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(input.size());
+    for (char const c : input) {
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+            out.push_back(c);
+        } else {
+            return std::nullopt;
+        }
+    }
+    return out;
+}
+
+bool isBuiltinConditionType(std::string_view input) noexcept {
+    return input == "none" || input == "always_active" || input == "op" || input == "playtime" || input == "dimension"
+        || input == "not" || input == "and" || input == "or";
+}
+
 } // namespace
 
 RankService::RankService(std::filesystem::path ranksPath) : mRanksPath(std::move(ranksPath)) {}
@@ -50,7 +74,7 @@ void RankService::seedBuiltinKnownNodesLocked() {
         mKnownNodes.insert_or_assign(entry.node, std::move(entry));
     };
 
-    addNode("sks.ranks.name_format", NodeType::String, "{team}{prefix}<{nick}>{suffix}");
+    addNode("sks.ranks.name_format", NodeType::String, kDefaultNameFormat);
     addNode("sks.ranks.chat.prefix", NodeType::String, "");
     addNode("sks.ranks.chat.suffix", NodeType::String, "");
     addNode("sks.ranks.command.rank", NodeType::Bool, "false");
@@ -104,6 +128,7 @@ ll::Expected<> RankService::initialize() {
         mPlaytimeSecondsByXuid.clear();
         mOnlineLastFlushedAt.clear();
         mActiveCache.clear();
+        mPlayerEpoch.clear();
         mLoggedTypeMismatches.clear();
         ++mCacheEpoch;
 
@@ -146,18 +171,89 @@ ll::Expected<> RankService::initialize() {
 void RankService::shutdown() {
     try {
         flushOnlinePlaytime(true);
-        std::unique_lock lock{mMutex};
-        mOnlineLastFlushedAt.clear();
-        mActiveCache.clear();
-        mTeamContextProvider = {};
+        std::vector<ConditionEvalFn> toDestroy;
+        {
+            std::unique_lock lock{mMutex};
+            toDestroy.reserve(mCustomEvaluators.size());
+            for (auto& [_, entry] : mCustomEvaluators) {
+                toDestroy.push_back(std::move(entry.evaluator));
+            }
+            mCustomEvaluators.clear();
+            mOnlineLastFlushedAt.clear();
+            mActiveCache.clear();
+            mPlayerEpoch.clear();
+            ++mCacheEpoch;
+        }
+        toDestroy.clear();
     } catch (...) {}
 }
 
-void RankService::setTeamContextProvider(TeamContextProvider provider) {
-    std::unique_lock lock{mMutex};
-    mTeamContextProvider = std::move(provider);
-    mActiveCache.clear();
-    ++mCacheEpoch;
+uint64_t RankService::playerEpochLocked(std::string const& xuidStr) const noexcept {
+    if (auto const it = mPlayerEpoch.find(xuidStr); it != mPlayerEpoch.end()) {
+        return it->second;
+    }
+    return 0;
+}
+
+bool RankService::registerConditionEvaluator(
+    std::string_view ownerMod,
+    std::string_view typeName,
+    ConditionEvalFn  evaluator
+) {
+    try {
+        if (ownerMod.empty() || !evaluator) {
+            return false;
+        }
+        auto normalized = normalizeCustomConditionType(typeName);
+        if (!normalized.has_value() || isBuiltinConditionType(*normalized)) {
+            return false;
+        }
+
+        std::vector<ConditionEvalFn> toDestroy;
+        {
+            std::unique_lock lock{mMutex};
+            if (auto it = mCustomEvaluators.find(*normalized); it != mCustomEvaluators.end()) {
+                toDestroy.push_back(std::move(it->second.evaluator));
+                it->second.ownerMod  = std::string{ownerMod};
+                it->second.evaluator = std::move(evaluator);
+            } else {
+                mCustomEvaluators.emplace(
+                    std::move(*normalized),
+                    CustomEvaluatorEntry{.ownerMod = std::string{ownerMod}, .evaluator = std::move(evaluator)}
+                );
+            }
+            mActiveCache.clear();
+            mPlayerEpoch.clear();
+            ++mCacheEpoch;
+        }
+        toDestroy.clear();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void RankService::unregisterExtensionsByOwner(std::string_view ownerMod) {
+    try {
+        if (ownerMod.empty()) {
+            return;
+        }
+
+        std::vector<ConditionEvalFn> toDestroy;
+        {
+            std::unique_lock lock{mMutex};
+            for (auto it = mCustomEvaluators.begin(); it != mCustomEvaluators.end();) {
+                if (it->second.ownerMod == ownerMod) {
+                    toDestroy.push_back(std::move(it->second.evaluator));
+                    it = mCustomEvaluators.erase(it);
+                    continue;
+                }
+                ++it;
+            }
+        }
+        toDestroy.clear();
+        invalidateAll();
+    } catch (...) {}
 }
 
 EvalContext RankService::buildEvalContext(std::string_view xuid) const {
@@ -177,19 +273,6 @@ EvalContext RankService::buildEvalContext(std::string_view xuid) const {
         }
     }
 
-    TeamContextProvider provider;
-    {
-        std::shared_lock lock{mMutex};
-        provider = mTeamContextProvider;
-    }
-    if (provider) {
-        try {
-            auto const [inParty, teamType] = provider(xuid);
-            ctx.inPartyTeam                = inParty;
-            ctx.activeTeamType             = teamType;
-        } catch (...) {}
-    }
-
     return ctx;
 }
 
@@ -199,70 +282,80 @@ std::vector<RankDef const*> RankService::getActiveRanksSnapshot(
     std::vector<RankDef>& outCopies
 ) const {
     std::string const xuidStr{xuid};
-    std::vector<std::string> cachedIds;
-    bool                     cacheHit = false;
-    uint64_t                 epoch    = 0;
-    size_t                   thresholdCount = 0;
+
+    uint64_t                                             snapshotEpoch       = 0;
+    uint64_t                                             snapshotPlayerEpoch = 0;
+    size_t                                               thresholdCount      = 0;
+    EvalContext                                          evalCtx             = ctx;
+    std::unordered_map<std::string, RankDef>             ranksSnapshot;
+    std::unordered_set<std::string>                      assignedSnapshot;
+    std::unordered_map<std::string, ConditionEvalFn>     evaluatorsSnapshot;
 
     {
         std::shared_lock lock{mMutex};
-        epoch = mCacheEpoch;
+        snapshotEpoch       = mCacheEpoch;
+        snapshotPlayerEpoch = playerEpochLocked(xuidStr);
 
-        int64_t playtimeSec = ctx.playtimeSeconds;
         if (auto ptIt = mPlaytimeSecondsByXuid.find(xuidStr); ptIt != mPlaytimeSecondsByXuid.end()) {
-            playtimeSec = ptIt->second;
+            evalCtx.playtimeSeconds = ptIt->second;
         }
-        thresholdCount = countSatisfiedThresholdsLocked(playtimeSec);
+        thresholdCount = countSatisfiedThresholdsLocked(evalCtx.playtimeSeconds);
 
         if (auto it = mActiveCache.find(xuidStr); it != mActiveCache.end()) {
             auto const& entry = it->second;
-            if (entry.epoch == epoch && entry.isOnline == ctx.isOnline && entry.isOp == ctx.isOp
-                && entry.dimId == ctx.dimId && entry.inPartyTeam == ctx.inPartyTeam
-                && entry.activeTeamType == ctx.activeTeamType && entry.thresholdCount == thresholdCount) {
-                cachedIds = entry.activeRankIds;
-                cacheHit  = true;
-            }
-        }
-
-        if (cacheHit) {
-            outCopies.clear();
-            outCopies.reserve(cachedIds.size());
-            for (auto const& rankId : cachedIds) {
-                if (auto rankIt = mRanks.find(rankId); rankIt != mRanks.end()) {
-                    outCopies.push_back(rankIt->second);
+            if (entry.epoch == snapshotEpoch && entry.isOnline == evalCtx.isOnline && entry.isOp == evalCtx.isOp
+                && entry.dimId == evalCtx.dimId && entry.thresholdCount == thresholdCount) {
+                outCopies.clear();
+                outCopies.reserve(entry.activeRankIds.size());
+                for (auto const& rankId : entry.activeRankIds) {
+                    if (auto rankIt = mRanks.find(rankId); rankIt != mRanks.end()) {
+                        outCopies.push_back(rankIt->second);
+                    }
                 }
+                std::vector<RankDef const*> ptrs;
+                ptrs.reserve(outCopies.size());
+                for (auto const& copy : outCopies) {
+                    ptrs.push_back(&copy);
+                }
+                return ptrs;
             }
-            std::vector<RankDef const*> ptrs;
-            ptrs.reserve(outCopies.size());
-            for (auto const& copy : outCopies) {
-                ptrs.push_back(&copy);
+        }
+
+        ranksSnapshot = mRanks;
+        if (auto aIt = mAssignmentsByXuid.find(xuidStr); aIt != mAssignmentsByXuid.end()) {
+            assignedSnapshot = aIt->second;
+        }
+        evaluatorsSnapshot.reserve(mCustomEvaluators.size());
+        for (auto const& [typeName, entry] : mCustomEvaluators) {
+            if (entry.evaluator) {
+                evaluatorsSnapshot.emplace(typeName, entry.evaluator);
             }
-            return ptrs;
         }
     }
 
-    std::unique_lock lock{mMutex};
-    EvalContext      evalCtx = ctx;
-    if (auto ptIt = mPlaytimeSecondsByXuid.find(xuidStr); ptIt != mPlaytimeSecondsByXuid.end()) {
-        evalCtx.playtimeSeconds = ptIt->second;
+    // Evaluate custom conditions completely outside mMutex to prevent re-entrancy deadlocks.
+    CustomConditionEvalFn customEval;
+    if (!evaluatorsSnapshot.empty()) {
+        customEval = [&evaluatorsSnapshot, &xuidStr](std::string_view customType, std::string_view paramsJson) {
+            auto const it = evaluatorsSnapshot.find(std::string{customType});
+            if (it == evaluatorsSnapshot.end() || !it->second) {
+                return false;
+            }
+            try {
+                return it->second(xuidStr, paramsJson);
+            } catch (...) {
+                return false;
+            }
+        };
     }
-    thresholdCount = countSatisfiedThresholdsLocked(evalCtx.playtimeSeconds);
 
-    std::unordered_set<std::string> emptyAssigned;
-    auto const*                     assignedPtr = &emptyAssigned;
-    if (auto aIt = mAssignmentsByXuid.find(xuidStr); aIt != mAssignmentsByXuid.end()) {
-        assignedPtr = &aIt->second;
-    }
-
-    auto const resolved = collectActiveRanks(mRanks, *assignedPtr, evalCtx);
+    auto const resolved = collectActiveRanks(ranksSnapshot, assignedSnapshot, evalCtx, customEval);
 
     CachedPlayerRanks cacheEntry{};
-    cacheEntry.epoch          = mCacheEpoch;
+    cacheEntry.epoch          = snapshotEpoch;
     cacheEntry.isOnline       = evalCtx.isOnline;
     cacheEntry.isOp           = evalCtx.isOp;
     cacheEntry.dimId          = evalCtx.dimId;
-    cacheEntry.inPartyTeam    = evalCtx.inPartyTeam;
-    cacheEntry.activeTeamType = evalCtx.activeTeamType;
     cacheEntry.thresholdCount = thresholdCount;
     cacheEntry.activeRankIds.reserve(resolved.size());
 
@@ -272,8 +365,15 @@ std::vector<RankDef const*> RankService::getActiveRanksSnapshot(
         cacheEntry.activeRankIds.push_back(rank->id);
         outCopies.push_back(*rank);
     }
-    mActiveCache.insert_or_assign(xuidStr, std::move(cacheEntry));
 
+    {
+        std::unique_lock lock{mMutex};
+        if (mCacheEpoch == snapshotEpoch && playerEpochLocked(xuidStr) == snapshotPlayerEpoch) {
+            mActiveCache.insert_or_assign(xuidStr, std::move(cacheEntry));
+        }
+    }
+
+    // evaluatorsSnapshot is destroyed here, outside any lock.
     std::vector<RankDef const*> ptrs;
     ptrs.reserve(outCopies.size());
     for (auto const& copy : outCopies) {
@@ -466,6 +566,7 @@ void RankService::onPlayerJoin(std::string_view xuid) {
         std::unique_lock  lock{mMutex};
         mOnlineLastFlushedAt[xuidStr] = now;
         mActiveCache.erase(xuidStr);
+        ++mPlayerEpoch[xuidStr];
     } catch (...) {}
 }
 
@@ -502,6 +603,7 @@ void RankService::onPlayerDisconnect(std::string_view xuid) {
                 mOnlineLastFlushedAt.erase(it);
             }
             mActiveCache.erase(xuidStr);
+            ++mPlayerEpoch[xuidStr];
         }
 
         if (!batch.empty()) {
@@ -520,8 +622,10 @@ void RankService::invalidatePlayer(std::string_view xuid) {
         if (xuid.empty()) {
             return;
         }
-        std::unique_lock lock{mMutex};
-        mActiveCache.erase(std::string{xuid});
+        std::string const xuidStr{xuid};
+        std::unique_lock  lock{mMutex};
+        mActiveCache.erase(xuidStr);
+        ++mPlayerEpoch[xuidStr];
     } catch (...) {}
 }
 
@@ -529,6 +633,7 @@ void RankService::invalidateAll() {
     try {
         std::unique_lock lock{mMutex};
         mActiveCache.clear();
+        mPlayerEpoch.clear();
         ++mCacheEpoch;
     } catch (...) {}
 }
@@ -561,6 +666,7 @@ void RankService::flushOnlinePlaytime(bool synchronous) {
                 }
                 if (crossed) {
                     mActiveCache.erase(xuid);
+                    ++mPlayerEpoch[xuid];
                     events.push_back(PendingEvent{xuid, RankChangeAction::PlaytimeThreshold});
                 }
                 batch.push_back(PlaytimeRecord{xuid, newTotal, now});
@@ -822,6 +928,7 @@ ll::Expected<> RankService::assignRank(std::string_view xuid, std::string_view r
         std::unique_lock lock{mMutex};
         mAssignmentsByXuid[xuidStr].insert(std::string{rankId});
         mActiveCache.erase(xuidStr);
+        ++mPlayerEpoch[xuidStr];
     }
 
     publishEvents({PendingEvent{xuidStr, RankChangeAction::Assigned}});
@@ -848,6 +955,7 @@ ll::Expected<> RankService::revokeRank(std::string_view xuid, std::string_view r
             }
         }
         mActiveCache.erase(xuidStr);
+        ++mPlayerEpoch[xuidStr];
     }
 
     publishEvents({PendingEvent{xuidStr, RankChangeAction::Revoked}});
@@ -1020,6 +1128,41 @@ int64_t RankService::getPlaytimeSeconds(std::string_view xuid) const {
     std::shared_lock lock{mMutex};
     auto const       it = mPlaytimeSecondsByXuid.find(std::string{xuid});
     return it != mPlaytimeSecondsByXuid.end() ? it->second : 0;
+}
+
+bool RankService::hasConditionEvaluator(std::string_view typeName) const {
+    try {
+        auto normalized = normalizeCustomConditionType(typeName);
+        if (!normalized.has_value()) {
+            return false;
+        }
+        std::shared_lock lock{mMutex};
+        return mCustomEvaluators.contains(*normalized);
+    } catch (...) {
+        return false;
+    }
+}
+
+std::optional<std::string> RankService::getNodeFormatted(std::string_view xuid, std::string_view node) const {
+    try {
+        if (xuid.empty() || node.empty()) {
+            return std::nullopt;
+        }
+        auto const           ctx = buildEvalContext(xuid);
+        std::vector<RankDef> copies;
+        auto const           active = getActiveRanksSnapshot(xuid, ctx, copies);
+        for (auto const* rank : active) {
+            if (rank == nullptr) {
+                continue;
+            }
+            if (auto match = matchNodeInRank(*rank, node); match && match->value != nullptr) {
+                return formatNodeValue(*match->value);
+            }
+        }
+        return std::nullopt;
+    } catch (...) {
+        return std::nullopt;
+    }
 }
 
 void RankService::publishEvents(std::vector<PendingEvent> const& events) {

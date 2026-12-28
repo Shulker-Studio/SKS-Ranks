@@ -1,6 +1,7 @@
 #include "ui/RankForms.h"
 
 #include "config/RanksStore.h"
+#include "engine/ConditionEval.h"
 #include "engine/RankResolver.h"
 #include "mod/SksRanks.h"
 #include "service/RankService.h"
@@ -562,12 +563,30 @@ void openEditConditionForm(Player& player, std::string const& rankId) {
                 popNavOrFallback(p, goBack);
                 return;
             }
+            std::vector<std::string> customTypes;
+            collectCustomConditionTypes(cond, customTypes);
+            std::sort(customTypes.begin(), customTypes.end());
+            customTypes.erase(std::unique(customTypes.begin(), customTypes.end()), customTypes.end());
+
+            std::string missingTypes;
+            for (auto const& t : customTypes) {
+                if (!rankSvc->hasConditionEvaluator(t)) {
+                    if (!missingTypes.empty()) {
+                        missingTypes += ", ";
+                    }
+                    missingTypes += t;
+                }
+            }
+
             if (auto r = rankSvc->setRankCondition(rankId, std::move(cond)); !r) {
                 p.sendMessage(fmt1(tr("ranks.common.error", pLocale), r.error().message()));
                 popNavOrFallback(p, goBack);
                 return;
             }
             p.sendMessage(fmt1(tr("ranks.cmd.condition.updated", pLocale), rankId));
+            if (!missingTypes.empty()) {
+                p.sendMessage(fmt1(tr("ranks.cmd.condition.unregistered_warning", pLocale), missingTypes));
+            }
             popNavOrFallback(p, goBack);
         }
     );

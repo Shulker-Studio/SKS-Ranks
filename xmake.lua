@@ -10,9 +10,7 @@ option("target_type")
 option_end()
 
 add_requires("levilamina 26.60.*", {configs = {target_type = get_config("target_type")}})
-add_requires("sks-core 5e4a0b5ecad6450d1761d601db0d6402ca74f5d9", {configs = {target_type = get_config("target_type")}})
-add_requires("sks-teams-api 235214be8fdc4b6ac5b1c18819cb793408ee47bc")
-add_requires("sks-essentials-api 049ca98f3bb20c9829d5667ab79535ce6cc0ae00")
+add_requires("sks-core ec7e358ceb4758fc5b88c7ae1894ce6473571950", {configs = {target_type = get_config("target_type")}})
 
 add_requires("levibuildscript")
 
@@ -42,7 +40,7 @@ target("SKS-Ranks")
         )
         set_toolchains("clang-cl")
     end
-    add_packages("levilamina", "sks-core", "sks-teams-api", "sks-essentials-api")
+    add_packages("levilamina", "sks-core")
     set_kind("shared")
     set_languages("c++20")
     set_symbols("debug")

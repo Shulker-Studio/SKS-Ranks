@@ -6,7 +6,13 @@ namespace sks::ranks {
 
 namespace {
 
-std::optional<bool> evalImpl(ConditionNode const& node, EvalContext const& ctx, size_t depth, size_t maxDepth) noexcept {
+std::optional<bool> evalImpl(
+    ConditionNode const&         node,
+    EvalContext const&           ctx,
+    CustomConditionEvalFn const& customEval,
+    size_t                       depth,
+    size_t                       maxDepth
+) noexcept {
     if (depth > maxDepth) {
         return std::nullopt;
     }
@@ -27,18 +33,25 @@ std::optional<bool> evalImpl(ConditionNode const& node, EvalContext const& ctx, 
     case ConditionType::Dimension:
         return ctx.isOnline && ctx.dimId.has_value() && (*ctx.dimId == node.dimId);
 
-    case ConditionType::InTeam:
-        return ctx.inPartyTeam;
-
-    case ConditionType::TeamType:
-        return ctx.activeTeamType != EvalTeamType::None && ctx.activeTeamType == node.teamType;
+    case ConditionType::Custom: {
+        if (!customEval || node.customType.empty()) {
+            return false;
+        }
+        std::string_view const params =
+            node.customParamsJson.empty() ? std::string_view{"{}"} : std::string_view{node.customParamsJson};
+        try {
+            return customEval(node.customType, params);
+        } catch (...) {
+            return false;
+        }
+    }
 
     case ConditionType::Not: {
         // Propagate depth/invalid failure as nullopt so outer Not nodes never invert overflow into true.
         if (depth >= maxDepth || !node.child) {
             return std::nullopt;
         }
-        auto const inner = evalImpl(*node.child, ctx, depth + 1, maxDepth);
+        auto const inner = evalImpl(*node.child, ctx, customEval, depth + 1, maxDepth);
         if (!inner.has_value()) {
             return std::nullopt;
         }
@@ -50,7 +63,7 @@ std::optional<bool> evalImpl(ConditionNode const& node, EvalContext const& ctx, 
             return std::nullopt;
         }
         for (auto const& child : node.children) {
-            auto const inner = evalImpl(child, ctx, depth + 1, maxDepth);
+            auto const inner = evalImpl(child, ctx, customEval, depth + 1, maxDepth);
             if (!inner.has_value()) {
                 return std::nullopt;
             }
@@ -65,7 +78,7 @@ std::optional<bool> evalImpl(ConditionNode const& node, EvalContext const& ctx, 
             return std::nullopt;
         }
         for (auto const& child : node.children) {
-            auto const inner = evalImpl(child, ctx, depth + 1, maxDepth);
+            auto const inner = evalImpl(child, ctx, customEval, depth + 1, maxDepth);
             if (!inner.has_value()) {
                 return std::nullopt;
             }
@@ -113,19 +126,64 @@ void collectThresholdsImpl(
     case ConditionType::AlwaysActive:
     case ConditionType::Op:
     case ConditionType::Dimension:
-    case ConditionType::InTeam:
-    case ConditionType::TeamType:
+    case ConditionType::Custom:
+        return;
+    }
+}
+
+void collectCustomTypesImpl(
+    ConditionNode const&      node,
+    std::vector<std::string>& outTypes,
+    size_t                    depth,
+    size_t                    maxDepth
+) {
+    if (depth > maxDepth) {
+        return;
+    }
+
+    switch (node.type) {
+    case ConditionType::Custom:
+        if (!node.customType.empty()) {
+            outTypes.push_back(node.customType);
+        }
+        return;
+
+    case ConditionType::Not:
+        if (depth < maxDepth && node.child) {
+            collectCustomTypesImpl(*node.child, outTypes, depth + 1, maxDepth);
+        }
+        return;
+
+    case ConditionType::And:
+    case ConditionType::Or:
+        if (depth < maxDepth) {
+            for (auto const& child : node.children) {
+                collectCustomTypesImpl(child, outTypes, depth + 1, maxDepth);
+            }
+        }
+        return;
+
+    case ConditionType::None:
+    case ConditionType::AlwaysActive:
+    case ConditionType::Op:
+    case ConditionType::Playtime:
+    case ConditionType::Dimension:
         return;
     }
 }
 
 } // namespace
 
-bool evaluateCondition(ConditionNode const& node, EvalContext const& ctx, size_t maxDepth) noexcept {
+bool evaluateCondition(
+    ConditionNode const&         node,
+    EvalContext const&           ctx,
+    CustomConditionEvalFn const& customEval,
+    size_t                       maxDepth
+) noexcept {
     if (maxDepth == 0) {
         return false;
     }
-    return evalImpl(node, ctx, 1, maxDepth).value_or(false);
+    return evalImpl(node, ctx, customEval, 1, maxDepth).value_or(false);
 }
 
 void collectPlaytimeThresholds(ConditionNode const& node, std::vector<int64_t>& outThresholds, size_t maxDepth) {
@@ -133,6 +191,13 @@ void collectPlaytimeThresholds(ConditionNode const& node, std::vector<int64_t>& 
         return;
     }
     collectThresholdsImpl(node, outThresholds, 1, maxDepth);
+}
+
+void collectCustomConditionTypes(ConditionNode const& node, std::vector<std::string>& outTypes, size_t maxDepth) {
+    if (maxDepth == 0) {
+        return;
+    }
+    collectCustomTypesImpl(node, outTypes, 1, maxDepth);
 }
 
 } // namespace sks::ranks

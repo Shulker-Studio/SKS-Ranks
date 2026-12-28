@@ -16,6 +16,7 @@
     "ranks.cmd.node.removed": "§aRemoved node {} from rank {}.",
     "ranks.cmd.node.list_header": "Nodes for rank {} ({} total):",
     "ranks.cmd.condition.updated": "§aUpdated condition for rank {}.",
+    "ranks.cmd.condition.unregistered_warning": "§e[Warning] Custom condition(s) currently have no registered evaluator and will evaluate to false: {}",
     "ranks.cmd.show": "Rank {} ({}, power={})",
     "ranks.cmd.refresh_nodes.success": "§aExported {} known permission node(s) to: {}",
     "ranks.ui.main_title": "SKS-Ranks Management",

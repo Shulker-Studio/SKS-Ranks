@@ -3,8 +3,9 @@
 #include "chat/ChatFormatUtil.h"
 #include "config/RanksConfig.h"
 #include "mod/SksRanks.h"
-#include "service/ExternalBridges.h"
 #include "service/RankService.h"
+#include "sks/core/Core.h"
+#include "sks/core/PlaceholderService.h"
 
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/player/PlayerChatEvent.h"
@@ -13,17 +14,13 @@
 #include "mc/world/actor/player/Player.h"
 
 #include <string>
+#include <string_view>
 
 namespace sks::ranks {
 
-ChatFormatter::ChatFormatter(
-    RanksConfigManager const& config,
-    RankService const&        rankService,
-    ExternalBridges const&    bridges
-)
+ChatFormatter::ChatFormatter(RanksConfigManager const& config, RankService const& rankService)
 : mConfig(config),
-  mRankService(rankService),
-  mBridges(bridges) {}
+  mRankService(rankService) {}
 
 ChatFormatter::~ChatFormatter() { disable(); }
 
@@ -51,15 +48,15 @@ void ChatFormatter::enable() {
                 return;
             }
 
-            std::string const nameFormat = mRankService.getString(xuid, "sks.ranks.name_format").value_or("");
-            std::string const prefix     = mRankService.getString(xuid, "sks.ranks.chat.prefix").value_or("");
-            std::string const suffix     = mRankService.getString(xuid, "sks.ranks.chat.suffix").value_or("");
-            std::string const playerName = player.getRealName();
-            std::string const playerNick = mBridges.getPlayerNick(xuid).value_or(playerName);
-            std::string const teamTag    = mBridges.formatTeamTag(xuid);
+            std::string const rawFormat = mRankService.getString(xuid, "sks.ranks.name_format").value_or("");
+            std::string_view const effectiveFormat =
+                rawFormat.empty() ? kDefaultNameFormat : std::string_view{rawFormat};
+            std::string const translated = translateColorCodes(effectiveFormat);
 
-            std::string const line =
-                composeChatLine(nameFormat, prefix, suffix, playerName, playerNick, teamTag, ev.message());
+            // Single-pass PAPI resolution on template only; append rawMessage verbatim (no color, PAPI, or fmt).
+            std::string line = sks::core::placeholder().resolve(translated, xuid);
+            line.push_back(' ');
+            line.append(ev.message());
 
             ev.cancel();
             TextPacket::createRawMessage(line).sendToClients();

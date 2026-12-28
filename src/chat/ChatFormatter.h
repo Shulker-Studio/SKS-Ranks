@@ -4,17 +4,12 @@
 
 namespace sks::ranks {
 
-class ExternalBridges;
 class RankService;
 class RanksConfigManager;
 
 class ChatFormatter {
 public:
-    ChatFormatter(
-        RanksConfigManager const& config,
-        RankService const&        rankService,
-        ExternalBridges const&    bridges
-    );
+    ChatFormatter(RanksConfigManager const& config, RankService const& rankService);
     ~ChatFormatter();
 
     ChatFormatter(ChatFormatter const&)            = delete;
@@ -28,7 +23,6 @@ public:
 private:
     RanksConfigManager const& mConfig;
     RankService const&        mRankService;
-    ExternalBridges const&    mBridges;
     ll::event::ListenerPtr    mChatListener;
 };
 

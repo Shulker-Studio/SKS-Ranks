@@ -95,6 +95,24 @@ std::string_view trimAscii(std::string_view input) noexcept {
     return input;
 }
 
+bool isValidCustomConditionType(std::string_view input) noexcept {
+    if (input.empty()) {
+        return false;
+    }
+    for (char const c : input) {
+        bool const ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isBuiltinConditionType(std::string_view input) noexcept {
+    return input == "none" || input == "always_active" || input == "op" || input == "playtime" || input == "dimension"
+        || input == "not" || input == "and" || input == "or";
+}
+
 bool tryParseInt32(Json const& value, int32_t& out) {
     if (value.is_number_integer()) {
         auto const raw = value.get<int64_t>();
@@ -210,25 +228,6 @@ bool parseCondition(
             outError = path + ": " + dimErr;
             return false;
         }
-    } else if (typeStr == "in_team") {
-        node.type = ConditionType::InTeam;
-    } else if (typeStr == "team_type") {
-        node.type  = ConditionType::TeamType;
-        auto valIt = obj.find("value");
-        if (valIt == obj.end() || !valIt->is_string()) {
-            outError = path + ": 'team_type' condition requires string field 'value' ('player' or 'party')";
-            return false;
-        }
-        std::string const valLower = toLowerAscii(valIt->get<std::string>());
-        if (valLower == "player") {
-            node.teamType = EvalTeamType::Player;
-        } else if (valLower == "party") {
-            node.teamType = EvalTeamType::Party;
-        } else {
-            outError = path + ": invalid 'team_type' value '" + valIt->get<std::string>()
-                     + "' (only 'player' or 'party' allowed)";
-            return false;
-        }
     } else if (typeStr == "not") {
         node.type    = ConditionType::Not;
         auto childIt = obj.find("child");
@@ -263,8 +262,20 @@ bool parseCondition(
             node.children.push_back(std::move(childNode));
         }
     } else {
-        outError = path + ": unknown condition type '" + typeIt->get<std::string>() + "'";
-        return false;
+        if (!isValidCustomConditionType(typeStr)) {
+            outError = path + ": invalid custom condition type '" + typeIt->get<std::string>()
+                     + "' (must match [a-z0-9_.-]+)";
+            return false;
+        }
+        node.type       = ConditionType::Custom;
+        node.customType = typeStr;
+        Json paramsObj  = Json::object();
+        for (auto const& [k, v] : obj.items()) {
+            if (k != "type") {
+                paramsObj[k] = v;
+            }
+        }
+        node.customParamsJson = paramsObj.dump();
     }
 
     outNode = std::move(node);
@@ -291,12 +302,20 @@ Json serializeCondition(ConditionNode const& node) {
         obj["type"]   = "dimension";
         obj["dim_id"] = node.dimId;
         break;
-    case ConditionType::InTeam:
-        obj["type"] = "in_team";
-        break;
-    case ConditionType::TeamType:
-        obj["type"]  = "team_type";
-        obj["value"] = (node.teamType == EvalTeamType::Party) ? "party" : "player";
+    case ConditionType::Custom:
+        obj["type"] = node.customType;
+        if (!node.customParamsJson.empty()) {
+            try {
+                Json paramsObj = Json::parse(node.customParamsJson, nullptr, true, false);
+                if (paramsObj.is_object()) {
+                    for (auto const& [k, v] : paramsObj.items()) {
+                        if (k != "type") {
+                            obj[k] = v;
+                        }
+                    }
+                }
+            } catch (...) {}
+        }
         break;
     case ConditionType::Not:
         obj["type"] = "not";
@@ -333,7 +352,7 @@ std::unordered_map<std::string, RankDef> createDefaultRanks() {
     member.power          = 1;
     member.condition.type = ConditionType::AlwaysActive;
     member.nodes          = {
-        {"sks.ranks.name_format", std::string{"{team}{prefix}<{nick}>{suffix}"}},
+        {"sks.ranks.name_format", std::string{"%sks_team_tag%%sks_rank_prefix%<%sks_nick|player_name%>%sks_rank_suffix%"}},
         {"sks.ranks.chat.prefix", std::string{""}},
         {"sks.ranks.chat.suffix", std::string{""}},
         {"sks.essentials.home.max", int32_t{1}},
@@ -346,7 +365,7 @@ std::unordered_map<std::string, RankDef> createDefaultRanks() {
     vip.power          = 50;
     vip.condition.type = ConditionType::None;
     vip.nodes          = {
-        {"sks.ranks.name_format", std::string{"{team}{prefix}<&bVIP {nick}&r>{suffix}"}},
+        {"sks.ranks.name_format", std::string{"%sks_team_tag%%sks_rank_prefix%<&bVIP %sks_nick|player_name%&r>%sks_rank_suffix%"}},
         {"sks.essentials.home.max", int32_t{5}},
         {"sks.essentials.home.cooldown", int32_t{5}},
     };
@@ -358,7 +377,7 @@ std::unordered_map<std::string, RankDef> createDefaultRanks() {
     admin.power          = 1000;
     admin.condition.type = ConditionType::Op;
     admin.nodes          = {
-        {"sks.ranks.name_format", std::string{"{team}{prefix}<&c[Admin] {nick}&r>{suffix}"}},
+        {"sks.ranks.name_format", std::string{"%sks_team_tag%%sks_rank_prefix%<&c[Admin] %sks_nick|player_name%&r>%sks_rank_suffix%"}},
         {"sks.*", true},
         {"command.*", true},
     };
@@ -502,30 +521,39 @@ bool parseConditionExpression(std::string_view expr, ConditionNode& outNode, std
     }
 
     std::string const lowered = toLowerAscii(trimmed);
-    if (lowered == "none") {
-        outNode      = ConditionNode{};
-        outNode.type = ConditionType::None;
-        return true;
-    }
-    if (lowered == "always_active") {
-        outNode      = ConditionNode{};
-        outNode.type = ConditionType::AlwaysActive;
-        return true;
-    }
-    if (lowered == "op") {
-        outNode      = ConditionNode{};
-        outNode.type = ConditionType::Op;
-        return true;
-    }
-    if (lowered == "in_team") {
-        outNode      = ConditionNode{};
-        outNode.type = ConditionType::InTeam;
-        return true;
-    }
-
-    size_t const sepPos = trimmed.find_first_of(": \t");
+    size_t const      sepPos  = trimmed.find_first_of(": \t");
     if (sepPos == std::string_view::npos) {
-        outError = "unknown condition expression '" + std::string{trimmed} + "'";
+        if (lowered == "none") {
+            outNode      = ConditionNode{};
+            outNode.type = ConditionType::None;
+            return true;
+        }
+        if (lowered == "always_active") {
+            outNode      = ConditionNode{};
+            outNode.type = ConditionType::AlwaysActive;
+            return true;
+        }
+        if (lowered == "op") {
+            outNode      = ConditionNode{};
+            outNode.type = ConditionType::Op;
+            return true;
+        }
+        if (lowered == "playtime" || lowered == "dimension") {
+            outError = "condition '" + lowered + "' requires a value";
+            return false;
+        }
+        if (lowered == "not" || lowered == "and" || lowered == "or") {
+            outError = "condition '" + lowered + "' requires a JSON object";
+            return false;
+        }
+        if (isValidCustomConditionType(lowered)) {
+            outNode                  = ConditionNode{};
+            outNode.type             = ConditionType::Custom;
+            outNode.customType       = lowered;
+            outNode.customParamsJson = "{}";
+            return true;
+        }
+        outError = "invalid condition expression '" + std::string{trimmed} + "'";
         return false;
     }
 
@@ -575,25 +603,22 @@ bool parseConditionExpression(std::string_view expr, ConditionNode& outNode, std
         return true;
     }
 
-    if (key == "team_type") {
-        std::string const argLower = toLowerAscii(arg);
-        if (argLower == "player") {
-            outNode          = ConditionNode{};
-            outNode.type     = ConditionType::TeamType;
-            outNode.teamType = EvalTeamType::Player;
-            return true;
-        }
-        if (argLower == "party") {
-            outNode          = ConditionNode{};
-            outNode.type     = ConditionType::TeamType;
-            outNode.teamType = EvalTeamType::Party;
-            return true;
-        }
-        outError = "invalid team_type '" + std::string{arg} + "' (only 'player' or 'party' allowed)";
+    if (isBuiltinConditionType(key)) {
+        outError = "condition '" + key + "' does not accept a shorthand value";
         return false;
     }
 
-    outError = "unknown condition key '" + key + "'";
+    if (isValidCustomConditionType(key)) {
+        Json paramsObj           = Json::object();
+        paramsObj["value"]       = std::string{arg};
+        outNode                  = ConditionNode{};
+        outNode.type             = ConditionType::Custom;
+        outNode.customType       = key;
+        outNode.customParamsJson = paramsObj.dump();
+        return true;
+    }
+
+    outError = "invalid custom condition key '" + key + "' (must match [a-z0-9_.-]+)";
     return false;
 }
 

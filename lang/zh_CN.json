@@ -16,6 +16,7 @@
     "ranks.cmd.node.removed": "§a已删除权限组 {} 的节点 {}。",
     "ranks.cmd.node.list_header": "权限组 {} 的节点列表（共 {} 项）：",
     "ranks.cmd.condition.updated": "§a已更新权限组 {} 的自动生效条件。",
+    "ranks.cmd.condition.unregistered_warning": "§e[提示] 以下自定义条件当前未注册求值器，将暂求值为 false：{}",
     "ranks.cmd.show": "权限组 {}（{}，power={}）",
     "ranks.cmd.refresh_nodes.success": "§a已导出 {} 个已知权限节点至：{}",
     "ranks.ui.main_title": "SKS-Ranks 权限组管理",

@@ -66,14 +66,15 @@ char const* nodeTypeToString(NodeType type) noexcept {
 std::vector<RankDef const*> collectActiveRanks(
     std::unordered_map<std::string, RankDef> const& allRanks,
     std::unordered_set<std::string> const&          assignedRankIds,
-    EvalContext const&                              ctx
+    EvalContext const&                              ctx,
+    CustomConditionEvalFn const&                    customEval
 ) {
     std::vector<RankDef const*> active;
     active.reserve(allRanks.size());
 
     // Iterate over defined ranks so orphan rank_id assignments are safely ignored.
     for (auto const& [rankId, rankDef] : allRanks) {
-        if (assignedRankIds.contains(rankId) || evaluateCondition(rankDef.condition, ctx)) {
+        if (assignedRankIds.contains(rankId) || evaluateCondition(rankDef.condition, ctx, customEval)) {
             active.push_back(&rankDef);
         }
     }
