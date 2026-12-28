@@ -371,7 +371,7 @@ void openRankMainMenu(Player& player) {
         if (!res) {
             p.sendMessage(fmt1(tr("ranks.common.error", pLocale), res.error().message()));
         } else {
-            p.sendMessage(fmt2(tr("ranks.cmd.refresh_nodes.success", pLocale), std::to_string(*res), outPath.string()));
+            p.sendMessage(fmt2(tr("ranks.cmd.export.success", pLocale), std::to_string(*res), outPath.string()));
         }
         openRankMainMenu(p);
     });

@@ -43,18 +43,20 @@ struct RankIdParam {
     std::string rank;
 };
 
-struct RankPlayerParam {
-    std::string player;
-    std::string rank;
+enum class RankAssignAction : int { give, take };
+struct RankAssignParam {
+    RankAssignAction action{};
+    std::string      player;
+    std::string      rank;
 };
 
-struct RankNodeAddParam {
+struct RankNodeSetParam {
     std::string    rank;
     std::string    node;
     CommandRawText value;
 };
 
-struct RankNodeRemoveParam {
+struct RankNodeDelParam {
     std::string rank;
     std::string node;
 };
@@ -91,6 +93,20 @@ std::string fmt2(std::string_view tmpl, std::string const& a, std::string const&
 std::string fmt3(std::string_view tmpl, std::string const& a, std::string const& b, std::string const& c) {
     try {
         return fmt::vformat(tmpl, fmt::make_format_args(a, b, c));
+    } catch (...) {
+        return std::string{tmpl};
+    }
+}
+
+std::string fmt4(
+    std::string_view   tmpl,
+    std::string const& a,
+    std::string const& b,
+    std::string const& c,
+    std::string const& d
+) {
+    try {
+        return fmt::vformat(tmpl, fmt::make_format_args(a, b, c, d));
     } catch (...) {
         return std::string{tmpl};
     }
@@ -163,6 +179,35 @@ void registerRankCommands() {
         openRankMainMenu(*player);
     });
 
+    // /rank list
+    rankCmd.overload().text("list").execute([](CommandOrigin const& origin, CommandOutput& output) {
+        auto const locale = origin.getLocaleCode();
+        if (!checkAdmin(origin, output)) {
+            return;
+        }
+        auto svc = SksRanks::getInstance().rankService();
+        if (!svc) {
+            return;
+        }
+        auto const ranks = svc->listRanks();
+        if (ranks.empty()) {
+            output.success(tr("ranks.cmd.list.empty", locale));
+            return;
+        }
+        std::string msg = fmt1(tr("ranks.cmd.list.header", locale), std::to_string(ranks.size()));
+        for (auto const& def : ranks) {
+            msg.push_back('\n');
+            msg.append(fmt4(
+                tr("ranks.cmd.list.item", locale),
+                def.id,
+                def.name,
+                std::to_string(def.power),
+                std::to_string(def.nodes.size())
+            ));
+        }
+        output.success(msg);
+    });
+
     // /rank create <id> <power>
     rankCmd.overload<RankCreateParam>()
         .text("create")
@@ -184,9 +229,9 @@ void registerRankCommands() {
             output.success(fmt2(tr("ranks.cmd.created", locale), params.id, std::to_string(params.power)));
         });
 
-    // /rank delete <rank>
+    // /rank del <rank>
     rankCmd.overload<RankIdParam>()
-        .text("delete")
+        .text("del")
         .required("rank")
         .execute([](CommandOrigin const& origin, CommandOutput& output, RankIdParam const& params) {
             auto const locale = origin.getLocaleCode();
@@ -204,12 +249,9 @@ void registerRankCommands() {
             output.success(fmt1(tr("ranks.cmd.deleted", locale), params.rank));
         });
 
-    // /rank add <player> <rank>
-    rankCmd.overload<RankPlayerParam>()
-        .text("add")
-        .required("player")
-        .required("rank")
-        .execute([](CommandOrigin const& origin, CommandOutput& output, RankPlayerParam const& params) {
+    // /rank <give|take> <player> <rank>
+    rankCmd.overload<RankAssignParam>().required("action").required("player").required("rank").execute(
+        [](CommandOrigin const& origin, CommandOutput& output, RankAssignParam const& params) {
             auto const locale = origin.getLocaleCode();
             if (!checkAdmin(origin, output)) {
                 return;
@@ -223,47 +265,33 @@ void registerRankCommands() {
                 output.error(fmt1(tr("ranks.common.player_not_found", locale), params.player));
                 return;
             }
-            if (auto res = svc->assignRank(*targetXuid, params.rank, getActorId(origin)); !res) {
-                output.error(fmt1(tr("ranks.common.error", locale), res.error().message()));
-                return;
+            switch (params.action) {
+            case RankAssignAction::give:
+                if (auto res = svc->assignRank(*targetXuid, params.rank, getActorId(origin)); !res) {
+                    output.error(fmt1(tr("ranks.common.error", locale), res.error().message()));
+                    return;
+                }
+                output.success(fmt2(tr("ranks.cmd.added", locale), params.player, params.rank));
+                break;
+            case RankAssignAction::take:
+                if (auto res = svc->revokeRank(*targetXuid, params.rank); !res) {
+                    output.error(fmt1(tr("ranks.common.error", locale), res.error().message()));
+                    return;
+                }
+                output.success(fmt2(tr("ranks.cmd.removed", locale), params.player, params.rank));
+                break;
             }
-            output.success(fmt2(tr("ranks.cmd.added", locale), params.player, params.rank));
-        });
+        }
+    );
 
-    // /rank remove <player> <rank>
-    rankCmd.overload<RankPlayerParam>()
-        .text("remove")
-        .required("player")
-        .required("rank")
-        .execute([](CommandOrigin const& origin, CommandOutput& output, RankPlayerParam const& params) {
-            auto const locale = origin.getLocaleCode();
-            if (!checkAdmin(origin, output)) {
-                return;
-            }
-            auto svc = SksRanks::getInstance().rankService();
-            if (!svc) {
-                return;
-            }
-            auto const targetXuid = resolveTargetXuid(params.player);
-            if (!targetXuid.has_value()) {
-                output.error(fmt1(tr("ranks.common.player_not_found", locale), params.player));
-                return;
-            }
-            if (auto res = svc->revokeRank(*targetXuid, params.rank); !res) {
-                output.error(fmt1(tr("ranks.common.error", locale), res.error().message()));
-                return;
-            }
-            output.success(fmt2(tr("ranks.cmd.removed", locale), params.player, params.rank));
-        });
-
-    // /rank node add <rank> <node> <value>
-    rankCmd.overload<RankNodeAddParam>()
+    // /rank node set <rank> <node> <value>
+    rankCmd.overload<RankNodeSetParam>()
         .text("node")
-        .text("add")
+        .text("set")
         .required("rank")
         .required("node")
         .required("value")
-        .execute([](CommandOrigin const& origin, CommandOutput& output, RankNodeAddParam const& params) {
+        .execute([](CommandOrigin const& origin, CommandOutput& output, RankNodeSetParam const& params) {
             auto const locale = origin.getLocaleCode();
             if (!checkAdmin(origin, output)) {
                 return;
@@ -280,13 +308,13 @@ void registerRankCommands() {
             output.success(fmt2(tr("ranks.cmd.node.set", locale), params.rank, params.node));
         });
 
-    // /rank node remove <rank> <node>
-    rankCmd.overload<RankNodeRemoveParam>()
+    // /rank node del <rank> <node>
+    rankCmd.overload<RankNodeDelParam>()
         .text("node")
-        .text("remove")
+        .text("del")
         .required("rank")
         .required("node")
-        .execute([](CommandOrigin const& origin, CommandOutput& output, RankNodeRemoveParam const& params) {
+        .execute([](CommandOrigin const& origin, CommandOutput& output, RankNodeDelParam const& params) {
             auto const locale = origin.getLocaleCode();
             if (!checkAdmin(origin, output)) {
                 return;
@@ -378,9 +406,9 @@ void registerRankCommands() {
             }
         });
 
-    // /rank show <rank>
+    // /rank info <rank>
     rankCmd.overload<RankIdParam>()
-        .text("show")
+        .text("info")
         .required("rank")
         .execute([](CommandOrigin const& origin, CommandOutput& output, RankIdParam const& params) {
             auto const locale = origin.getLocaleCode();
@@ -397,7 +425,7 @@ void registerRankCommands() {
                 return;
             }
             std::string msg = fmt3(
-                tr("ranks.cmd.show", locale),
+                tr("ranks.cmd.info", locale),
                 snap->id,
                 snap->name,
                 std::to_string(snap->power)
@@ -420,8 +448,8 @@ void registerRankCommands() {
         }
     });
 
-    // /rank refresh_nodes
-    rankCmd.overload().text("refresh_nodes").execute([](CommandOrigin const& origin, CommandOutput& output) {
+    // /rank export
+    rankCmd.overload().text("export").execute([](CommandOrigin const& origin, CommandOutput& output) {
         auto const locale = origin.getLocaleCode();
         if (!checkAdmin(origin, output)) {
             return;
@@ -436,7 +464,7 @@ void registerRankCommands() {
             output.error(fmt1(tr("ranks.common.error", locale), res.error().message()));
             return;
         }
-        output.success(fmt2(tr("ranks.cmd.refresh_nodes.success", locale), std::to_string(*res), outPath.string()));
+        output.success(fmt2(tr("ranks.cmd.export.success", locale), std::to_string(*res), outPath.string()));
     });
 }
 
