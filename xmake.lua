@@ -10,7 +10,7 @@ option("target_type")
 option_end()
 
 add_requires("levilamina 26.60.*", {configs = {target_type = get_config("target_type")}})
-add_requires("sks-core ec7e358ceb4758fc5b88c7ae1894ce6473571950", {configs = {target_type = get_config("target_type")}})
+add_requires("sks-core 0.1.0", {configs = {target_type = get_config("target_type")}})
 
 add_requires("levibuildscript")
 
